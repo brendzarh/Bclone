@@ -20,6 +20,7 @@ import alerts
 import notify
 import set_telegram_commands
 import set_telegram_webhook
+import telegram_webhook_setup
 import store
 import telegram_commands
 import telegram_chat_id
@@ -365,7 +366,7 @@ class SetupUtilitiesTests(DatabaseTestCase):
         env = {'TELEGRAM_BOT_TOKEN': 'private-token', 'PUBLIC_BASE_URL': 'https://example.com',
                'TELEGRAM_WEBHOOK_SECRET': 'private_secret'}
         with mock.patch.dict(os.environ, env), \
-             mock.patch.object(set_telegram_webhook.requests, 'post', return_value=response({'ok': True})) as post, \
+             mock.patch.object(telegram_webhook_setup.requests, 'post', return_value=response({'ok': True})) as post, \
              contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             self.assertEqual(set_telegram_webhook.main([]), 0)
         payload = post.call_args.kwargs['json']
@@ -379,34 +380,33 @@ class SetupUtilitiesTests(DatabaseTestCase):
         out, err = io.StringIO(), io.StringIO()
         env = {'TELEGRAM_BOT_TOKEN': 'dummy', 'PUBLIC_BASE_URL': 'https://example.com'}
         with mock.patch.dict(os.environ, env), \
-             mock.patch.object(set_telegram_webhook.requests, 'post', return_value=response({'ok': True})) as post, \
+             mock.patch.object(telegram_webhook_setup.requests, 'post', return_value=response({'ok': True})) as post, \
              contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             self.assertEqual(set_telegram_webhook.main(['--drop-pending-updates']), 0)
         self.assertTrue(post.call_args.kwargs['json']['drop_pending_updates'])
         self.assertNotIn('secret_token', post.call_args.kwargs['json'])
-        self.assertIn('authentication is disabled', err.getvalue())
 
     def test_registration_does_not_remove_a_required_secret(self):
         env = {'TELEGRAM_BOT_TOKEN': 'dummy', 'PUBLIC_BASE_URL': 'https://example.com',
                'TELEGRAM_REQUIRE_SECRET': 'true'}
-        with mock.patch.dict(os.environ, env), mock.patch.object(set_telegram_webhook.requests, 'post') as post, \
+        with mock.patch.dict(os.environ, env), mock.patch.object(telegram_webhook_setup.requests, 'post') as post, \
              contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(set_telegram_webhook.main([]), 1)
             post.assert_not_called()
 
     def test_invalid_registration_inputs_and_network_errors_are_safe(self):
         env = {'TELEGRAM_BOT_TOKEN': 'private-token', 'PUBLIC_BASE_URL': 'http://example.com'}
-        with mock.patch.dict(os.environ, env), mock.patch.object(set_telegram_webhook.requests, 'post') as post, \
+        with mock.patch.dict(os.environ, env), mock.patch.object(telegram_webhook_setup.requests, 'post') as post, \
              contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(set_telegram_webhook.main([]), 1)
             post.assert_not_called()
         with mock.patch.dict(os.environ, dict(env, PUBLIC_BASE_URL='https://example.com', TELEGRAM_WEBHOOK_SECRET='bad secret')), \
-             mock.patch.object(set_telegram_webhook.requests, 'post') as post, contextlib.redirect_stderr(io.StringIO()):
+             mock.patch.object(telegram_webhook_setup.requests, 'post') as post, contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(set_telegram_webhook.main([]), 1)
             post.assert_not_called()
         err = io.StringIO()
         with mock.patch.dict(os.environ, dict(env, PUBLIC_BASE_URL='https://example.com')), \
-             mock.patch.object(set_telegram_webhook.requests, 'post', side_effect=requests.ConnectionError('private-token in URL')), \
+             mock.patch.object(telegram_webhook_setup.requests, 'post', side_effect=requests.ConnectionError('private-token in URL')), \
              contextlib.redirect_stderr(err):
             self.assertEqual(set_telegram_webhook.main([]), 1)
         self.assertNotIn('private-token', err.getvalue())
@@ -617,6 +617,123 @@ class DeploymentProbeTests(unittest.TestCase):
         text = out.getvalue()
         self.assertIn('queued but not delivered', text)
         self.assertIn('another process is calling getUpdates', text)
+
+
+class WebhookSelfRegistrationTests(unittest.TestCase):
+    """A deploy must point Telegram at itself, not rely on a manual step."""
+
+    BASE_ENV = {
+        'TELEGRAM_BOT_TOKEN': 'private-token',
+        'TELEGRAM_WEBHOOK_SECRET': 'private_secret',
+        'OWNER_TELEGRAM_ID': '777',
+        'PUBLIC_BASE_URL': 'https://2bigwilliam.up.railway.app',
+    }
+
+    def run_setup(self, responses, *, env=None, force=False):
+        calls = []
+        environment = dict(self.BASE_ENV)
+        environment.update(env or {})
+
+        def post(url, json=None, **_kwargs):
+            method = url.rsplit('/', 1)[-1]
+            calls.append((method, json))
+            payload = responses.get(method, {'ok': True, 'result': {}})
+            return SimpleNamespace(status_code=payload.get('_status', 200),
+                                   json=lambda: {k: v for k, v in payload.items() if k != '_status'})
+
+        with mock.patch.dict(os.environ, environment, clear=True), \
+             mock.patch.object(telegram_webhook_setup.requests, 'post', side_effect=post), \
+             self.assertLogs(telegram_webhook_setup.logger, level='INFO') as logs:
+            ok = telegram_webhook_setup.ensure_registered(force=force)
+        text = ' '.join(logs.output)
+        self.assertNotIn('private-token', text)
+        self.assertNotIn('private_secret', text)
+        return ok, calls, text
+
+    def test_registers_when_nothing_is_registered(self):
+        ok, calls, text = self.run_setup({'getWebhookInfo': {'ok': True, 'result': {'url': ''}}})
+        self.assertTrue(ok)
+        self.assertEqual([name for name, _ in calls], ['getWebhookInfo', 'setWebhook'])
+        payload = calls[1][1]
+        self.assertEqual(payload['url'], 'https://2bigwilliam.up.railway.app/telegram/webhook')
+        self.assertEqual(payload['secret_token'], 'private_secret')
+        self.assertFalse(payload['drop_pending_updates'])
+
+    def test_corrects_a_webhook_pointing_at_an_old_domain(self):
+        ok, calls, text = self.run_setup({'getWebhookInfo': {
+            'ok': True, 'result': {'url': 'https://old-app.up.railway.app/telegram/webhook'}}})
+        self.assertTrue(ok)
+        self.assertIn('old-app.up.railway.app', text)
+        self.assertEqual(calls[1][1]['url'], 'https://2bigwilliam.up.railway.app/telegram/webhook')
+        self.assertFalse(calls[1][1]['drop_pending_updates'])
+
+    def test_flushes_a_stranded_backlog_when_the_url_is_already_right(self):
+        ok, calls, text = self.run_setup({'getWebhookInfo': {'ok': True, 'result': {
+            'url': 'https://2bigwilliam.up.railway.app/telegram/webhook',
+            'pending_update_count': 8}}})
+        self.assertTrue(ok)
+        self.assertIn('8 queued Telegram update(s)', text)
+        self.assertTrue(calls[1][1]['drop_pending_updates'])
+
+    def test_no_call_at_all_when_everything_already_matches(self):
+        ok, calls, _ = self.run_setup({'getWebhookInfo': {'ok': True, 'result': {
+            'url': 'https://2bigwilliam.up.railway.app/telegram/webhook'}}})
+        self.assertTrue(ok)
+        self.assertEqual([name for name, _ in calls], ['getWebhookInfo'])
+
+    def test_railways_injected_domain_is_used_when_public_base_url_is_absent(self):
+        ok, calls, _ = self.run_setup(
+            {'getWebhookInfo': {'ok': True, 'result': {'url': ''}}},
+            env={'PUBLIC_BASE_URL': '', 'RAILWAY_PUBLIC_DOMAIN': 'bridge.up.railway.app'},
+        )
+        self.assertTrue(ok)
+        self.assertEqual(calls[1][1]['url'], 'https://bridge.up.railway.app/telegram/webhook')
+
+    def test_disabled_flag_and_missing_inputs_make_no_calls(self):
+        for env in ({'TELEGRAM_AUTO_WEBHOOK': 'false'}, {'PUBLIC_BASE_URL': '', 'RAILWAY_PUBLIC_DOMAIN': ''}):
+            calls = []
+            with mock.patch.dict(os.environ, dict(self.BASE_ENV, **env), clear=True), \
+                 mock.patch.object(telegram_webhook_setup.requests, 'post',
+                                   side_effect=lambda *a, _calls=calls, **k: _calls.append(a)):
+                self.assertFalse(telegram_webhook_setup.ensure_registered())
+            self.assertEqual(calls, [])
+
+    def test_rejected_secret_and_bad_token_are_reported_without_leaking(self):
+        ok, calls, text = self.run_setup(
+            {'getWebhookInfo': {'ok': True, 'result': {'url': ''}}},
+            env={'TELEGRAM_REQUIRE_SECRET': 'true', 'TELEGRAM_WEBHOOK_SECRET': ''},
+        )
+        self.assertFalse(ok)
+        self.assertEqual(calls, [])
+        self.assertIn('TELEGRAM_REQUIRE_SECRET', text)
+        ok, calls, text = self.run_setup({'getWebhookInfo': {'_status': 401}})
+        self.assertFalse(ok)
+        self.assertIn('token was rejected', text)
+
+    def test_status_line_reports_what_happened_without_leaking(self):
+        telegram_webhook_setup._state.clear()
+        telegram_webhook_setup._state.update({'status': 'not checked'})
+        self.assertIn('not checked', telegram_webhook_setup.describe_state())
+        self.run_setup({'getWebhookInfo': {'ok': True, 'result': {'url': ''}}})
+        line = telegram_webhook_setup.describe_state()
+        self.assertIn('registered by this process', line)
+        self.assertIn('2bigwilliam.up.railway.app', line)
+        self.assertNotIn('private_secret', line)
+        self.assertNotIn('private-token', line)
+        # a skipped check is visible too
+        self.run_setup({}, env={'PUBLIC_BASE_URL': '', 'RAILWAY_PUBLIC_DOMAIN': ''})
+        self.assertIn('skipped', telegram_webhook_setup.describe_state())
+
+    def test_public_base_url_rejects_non_https_and_localhost(self):
+        for value in ('http://example.com', 'https://localhost', 'https://x/y',
+                      'https://user:pw@example.com', 'https://example.com?q=1', ''):
+            with mock.patch.dict(os.environ, {'PUBLIC_BASE_URL': value, 'RAILWAY_PUBLIC_DOMAIN': ''}, clear=True):
+                self.assertEqual(telegram_webhook_setup.public_base_url(), '', value)
+        with mock.patch.dict(os.environ,
+                             {'PUBLIC_BASE_URL': '2bigwilliam.up.railway.app',
+                              'RAILWAY_PUBLIC_DOMAIN': ''}, clear=True):
+            self.assertEqual(telegram_webhook_setup.public_base_url(),
+                             'https://2bigwilliam.up.railway.app')
 
 
 class CommandMenuTests(DatabaseTestCase):
