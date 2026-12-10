@@ -12,7 +12,7 @@ import tempfile
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 from pathlib import Path
 
 import requests
@@ -179,8 +179,11 @@ class GunicornHttpTest(unittest.TestCase):
                     with ThreadPoolExecutor(max_workers=1) as pool:
                         command_request = pool.submit(
                             requests.post, base + '/telegram/webhook', json=telegram_update(555, '/available'),
-                            headers=telegram_headers, timeout=12,
+                            headers=telegram_headers, timeout=5,
                         )
+                        # /available is acknowledged before the provider search
+                        # runs, then the search blocks the worker thread.
+                        self.assertEqual(command_request.result(timeout=5).status_code, 200)
                         wait_until(block_entered.exists, 'Slow provider call did not start')
                         try:
                             try:
@@ -190,12 +193,11 @@ class GunicornHttpTest(unittest.TestCase):
                             self.assertEqual(concurrent_webhook.status_code, 200)
                         finally:
                             block_release.touch()
-                        self.assertEqual(command_request.result(timeout=5).status_code, 200)
                     wait_until(lambda: state('concurrent-message') == ('sent', 0),
                                'Concurrent webhook alert was not sent')
                     late = telnyx_event(
                         'late-message', 'late sample',
-                        received_at=(datetime.now(timezone.utc) - timedelta(hours=49)).isoformat(),
+                        received_at=(datetime.now(UTC) - timedelta(hours=49)).isoformat(),
                     )
                     self.assertEqual(late.status_code, 200)
                     self.assertFalse(late.json()['duplicate'])
@@ -262,7 +264,7 @@ telnyx_sync.time = SimpleNamespace(sleep=lambda seconds: time.sleep(0.04))
 
             def add_record(name, body):
                 fixture['records'].append({
-                    'uuid': name, 'direction': 'inbound', 'created_at': datetime.now(timezone.utc).isoformat(),
+                    'uuid': name, 'direction': 'inbound', 'created_at': datetime.now(UTC).isoformat(),
                     'cli': '+15550000001', 'cld': '+15550000002',
                 })
                 fixture['messages'][name] = {

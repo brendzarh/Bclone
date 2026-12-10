@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import os
+import sqlite3
 import subprocess
 import sys
 import tempfile
 import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, UTC
 from pathlib import Path
 from unittest import mock
 
@@ -44,14 +46,18 @@ class DeliveryReliabilityTests(DatabaseTestCase):
         self.assertIn('includes previously stored', bridge_app._syncsms_summary(second))
 
     def test_existing_legacy_rows_are_not_replayed_but_missing_text_can_be_enriched(self):
-        store.save_message(
-            '+15550000002', '+15550000001', 'existing fixture',
-            provider_message_id='telnyx:acct1:legacy-fixture:complete',
-        )
-        store.save_message(
-            '+15550000002', '+15550000001', store.MISSING_BODY,
-            provider_message_id='telnyx:acct1:legacy-fixture:incomplete',
-        )
+        # Legacy rows were written by an older release and are not replayed.
+        with sqlite3.connect(store.DB_PATH) as conn:
+            for key, body in (
+                ('telnyx:acct1:legacy-fixture:complete', 'existing fixture'),
+                ('telnyx:acct1:legacy-fixture:incomplete', store.MISSING_BODY),
+            ):
+                conn.execute(
+                    'INSERT INTO inbound (to_number, from_number, body, received_at, '
+                    'provider_message_id, notification_state) VALUES (?, ?, ?, ?, ?, ?)',
+                    ('+15550000002', '+15550000001', body,
+                     datetime.now(UTC).isoformat(), key, 'sent'),
+                )
         client = FakeTelnyx([record('complete'), record('incomplete')], {'incomplete': message('')})
         with mock.patch.object(telnyx_sync, 'telnyx_clients', return_value=[('acct1', client)]):
             first = telnyx_sync.sync_inbound_once()

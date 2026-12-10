@@ -3,7 +3,7 @@ from __future__ import annotations
 import base64
 import os
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 from typing import Any
 
 try:
@@ -52,15 +52,15 @@ def inbound_received_at(event: dict[str, Any]) -> datetime | None:
     data = data if isinstance(data, dict) else {}
     payload = data.get('payload')
     payload = payload if isinstance(payload, dict) else {}
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     for value in (payload.get('received_at'), data.get('occurred_at')):
         if not isinstance(value, str) or len(value) > 100:
             continue
         try:
             timestamp = datetime.fromisoformat(value.strip().replace('Z', '+00:00'))
             if timestamp.tzinfo is None:
-                timestamp = timestamp.replace(tzinfo=timezone.utc)
-            timestamp = timestamp.astimezone(timezone.utc)
+                timestamp = timestamp.replace(tzinfo=UTC)
+            timestamp = timestamp.astimezone(UTC)
         except (ValueError, OverflowError):
             continue
         # A bad future timestamp must not keep a message indefinitely or make

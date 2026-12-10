@@ -6,7 +6,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 from typing import Any
 
 import requests
@@ -43,11 +43,6 @@ class SyncResult:
     already_stored: int = 0
 
 
-def telnyx_api_keys() -> list[str]:
-    cfg = load_config()
-    return list(cfg.telnyx_api_keys)
-
-
 def telnyx_clients() -> list[tuple[str, TelnyxClient]]:
     cfg = load_config()
     return [
@@ -74,18 +69,18 @@ def _record_timestamp(rec: dict[str, Any]) -> datetime | None:
     try:
         dt = datetime.fromisoformat(str(ts).replace('Z', '+00:00'))
         if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=timezone.utc)
-        dt = dt.astimezone(timezone.utc)
+            dt = dt.replace(tzinfo=UTC)
+        dt = dt.astimezone(UTC)
     except (ValueError, OverflowError):
         return None
     # Match the webhook parser's small clock-skew allowance. A far-future
     # timestamp cannot establish that a record belongs in the lookback window.
-    return dt if dt <= datetime.now(timezone.utc) + timedelta(minutes=5) else None
+    return dt if dt <= datetime.now(UTC) + timedelta(minutes=5) else None
 
 
 def _record_is_within_window(rec: dict[str, Any], hours: int) -> bool:
     dt = _record_timestamp(rec)
-    return bool(dt and dt >= datetime.now(timezone.utc) - timedelta(hours=hours))
+    return bool(dt and dt >= datetime.now(UTC) - timedelta(hours=hours))
 
 
 def _phone(value: Any) -> str:
@@ -289,7 +284,7 @@ def _sync_inbound_once_unlocked(limit: int, notify_new: bool) -> SyncResult:
     # boundaries, then apply the exact lookback below.
     days = min(31, (lookback_hours + 23) // 24 + 1)
     date_range = os.getenv('TELNYX_SYNC_DATE_RANGE', '').strip() or f'last_{days}_days'
-    cutoff = datetime.now(timezone.utc) - timedelta(hours=lookback_hours)
+    cutoff = datetime.now(UTC) - timedelta(hours=lookback_hours)
     store.prune_old_messages(hours=lookback_hours)
     alerts.wake_delivery_worker()
     clients = telnyx_clients()
@@ -338,7 +333,7 @@ def polling_status() -> dict[str, Any]:
 def _record_poll(result: SyncResult | None, error: Exception | None = None) -> None:
     global _last_poll
     snapshot: dict[str, Any] = {
-        'last_completed_at': datetime.now(timezone.utc).isoformat(timespec='seconds'),
+        'last_completed_at': datetime.now(UTC).isoformat(timespec='seconds'),
         'checked': result.checked if result else 0,
         'stored': result.stored if result else 0,
         'errors': len(result.errors) if result else 1,

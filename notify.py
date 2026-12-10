@@ -13,29 +13,69 @@ except ImportError:
 
 
 logger = logging.getLogger(__name__)
+# Telegram counts the 4096-unit limit in UTF-16 code units, so astral
+# characters (most emoji) cost two units each. Stay well below it.
 MAX_TELEGRAM_MESSAGE = 3900
+
+
+def telegram_length(text: str) -> int:
+    """Length as Telegram counts it (UTF-16 code units), not Python characters."""
+    return len(text.encode('utf-16-le', errors='surrogatepass')) // 2
 
 
 def _chunks(text: str, limit: int = MAX_TELEGRAM_MESSAGE) -> list[str]:
     """Keep Telegram messages below its size limit, without dropping text."""
-    if len(text) <= limit:
+    if telegram_length(text) <= limit:
         return [text]
     chunks: list[str] = []
     current = ''
+    current_length = 0
     for line in text.splitlines(keepends=True):
-        if len(line) > limit:
+        line_length = telegram_length(line)
+        if line_length > limit:
+            # A single over-long line: split it by code point so a surrogate
+            # pair is never separated, measuring each piece in UTF-16 units.
             if current:
                 chunks.append(current)
                 current = ''
-            chunks.extend(line[i:i + limit] for i in range(0, len(line), limit))
-        elif len(current) + len(line) > limit:
+                current_length = 0
+            piece = ''
+            piece_length = 0
+            for char in line:
+                char_length = telegram_length(char)
+                if piece_length + char_length > limit:
+                    chunks.append(piece)
+                    piece, piece_length = '', 0
+                piece += char
+                piece_length += char_length
+            if piece:
+                chunks.append(piece)
+        elif current_length + line_length > limit:
             chunks.append(current)
             current = line
+            current_length = line_length
         else:
             current += line
+            current_length += line_length
     if current:
         chunks.append(current)
     return chunks
+
+
+def truncate(text: str, limit: int = MAX_TELEGRAM_MESSAGE, suffix: str = '\n...truncated') -> str:
+    """Cut a reply to one Telegram message without splitting a surrogate pair."""
+    if telegram_length(text) <= limit:
+        return text
+    budget = max(0, limit - telegram_length(suffix))
+    kept = ''
+    used = 0
+    for char in text:
+        char_length = telegram_length(char)
+        if used + char_length > budget:
+            break
+        kept += char
+        used += char_length
+    return kept.rstrip() + suffix
 
 
 def send_telegram(chat_id: int | str, text: str) -> bool:
