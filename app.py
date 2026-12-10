@@ -57,6 +57,9 @@ audio_store.configure_features(
 alerts.start_delivery_worker()
 audio_delivery.start_if_enabled()
 start_polling_if_enabled()
+# Failures are logged and non-fatal: the webhook notification path never
+# depends on the command menu being registered.
+telegram_commands.register()
 
 _sync_lock = threading.Lock()
 _import_lock = threading.Lock()

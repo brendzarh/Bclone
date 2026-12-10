@@ -107,6 +107,7 @@ class GunicornHttpTest(unittest.TestCase):
                 'TELNYX_REQUIRE_SIGNATURE': 'true',
                 'TELNYX_POLLING_ENABLED': 'false',
                 'TELEGRAM_BOT_TOKEN': 'fake-token',
+                'TELEGRAM_REGISTER_COMMANDS': 'false',
                 'TELEGRAM_ALERT_CHAT_ID': '555',
                 'OWNER_TELEGRAM_ID': '777',
                 'TELEGRAM_WEBHOOK_SECRET': 'test_secret',
@@ -287,7 +288,8 @@ telnyx_sync.time = SimpleNamespace(sleep=lambda seconds: time.sleep(0.04))
                 'TELNYX_PUBLIC_KEY': base64.b64encode(bytes(signing_key.verify_key)).decode(),
                 'TELNYX_REQUIRE_SIGNATURE': 'true', 'TELNYX_POLLING_ENABLED': 'true',
                 'TELNYX_POLL_INTERVAL_SECONDS': '15', 'TELNYX_POLL_LIMIT': '20',
-                'TELEGRAM_BOT_TOKEN': 'fake-token', 'TELEGRAM_ALERT_CHAT_ID': '555',
+                'TELEGRAM_BOT_TOKEN': 'fake-token',
+                'TELEGRAM_REGISTER_COMMANDS': 'false', 'TELEGRAM_ALERT_CHAT_ID': '555',
                 'OWNER_TELEGRAM_ID': '777', 'TELEGRAM_WEBHOOK_SECRET': 'test_secret',
                 'TEST_RECORD_FIXTURE': str(fixture_path), 'TEST_SEND_LOG': str(send_log),
             }

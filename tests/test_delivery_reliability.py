@@ -395,7 +395,8 @@ class AutomaticWorkerIntegrationTests(unittest.TestCase):
                 'TELNYX_POLLING_ENABLED': 'true', 'TELNYX_POLL_INTERVAL_SECONDS': '15', 'TELNYX_POLL_LIMIT': '20',
                 'TELNYX_PUBLIC_KEYS': '', 'TELNYX_PUBLIC_KEY': '', 'TELNYX_EXTRA_PUBLIC_KEYS': '',
                 'TELNYX_REQUIRE_SIGNATURE': 'false',
-                'TELEGRAM_BOT_TOKEN': 'fake-bot-token', 'OWNER_TELEGRAM_ID': '777',
+                'TELEGRAM_BOT_TOKEN': 'fake-bot-token',
+                'TELEGRAM_REGISTER_COMMANDS': 'false', 'OWNER_TELEGRAM_ID': '777',
                 'TELEGRAM_ALERT_CHAT_ID': '555', 'TELEGRAM_WEBHOOK_SECRET': '', 'TELEGRAM_REQUIRE_SECRET': 'false',
             }
             result = subprocess.run(

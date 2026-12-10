@@ -5,8 +5,7 @@ import json
 import os
 import sys
 
-import requests
-
+import telegram_commands
 from telegram_commands import menu
 
 try:
@@ -24,6 +23,10 @@ def main(argv: list[str] | None = None) -> int:
         '--dry-run', action='store_true',
         help='Print the payload without contacting Telegram.',
     )
+    parser.add_argument(
+        '--ignore-disable-flag', action='store_true',
+        help='Register even when TELEGRAM_REGISTER_COMMANDS disables startup registration.',
+    )
     args = parser.parse_args(argv)
 
     try:
@@ -36,30 +39,14 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps({'commands': commands}, indent=2))
         return 0
 
-    token = os.getenv('TELEGRAM_BOT_TOKEN', '').strip()
-    if not token:
+    if not os.getenv('TELEGRAM_BOT_TOKEN', '').strip():
         print('Missing TELEGRAM_BOT_TOKEN', file=sys.stderr)
         return 1
-
-    try:
-        response = requests.post(
-            f'https://api.telegram.org/bot{token}/setMyCommands',
-            json={'commands': commands},
-            timeout=30,
-        )
-    except requests.RequestException as exc:
-        # Exceptions can include the bot-token-bearing request URL.
-        print(f'Telegram command registration failed: {type(exc).__name__}', file=sys.stderr)
-        return 1
-    try:
-        result = response.json()
-    except ValueError:
-        result = None
-    if not response.ok or not isinstance(result, dict) or result.get('ok') is not True:
-        print(f'Telegram command registration failed (HTTP {response.status_code}).', file=sys.stderr)
-        return 1
-    print(f'Telegram command menu registered ({len(commands)} commands).')
-    return 0
+    if telegram_commands.register(force=args.ignore_disable_flag):
+        print(f'Telegram command menu registered ({len(commands)} commands).')
+        return 0
+    print('Telegram command registration failed; check TELEGRAM_BOT_TOKEN and TELEGRAM_REGISTER_COMMANDS.', file=sys.stderr)
+    return 1
 
 
 if __name__ == '__main__':
