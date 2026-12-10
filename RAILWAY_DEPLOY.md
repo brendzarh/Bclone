@@ -55,10 +55,14 @@ The repository's start command is shown below. If Railway has a custom start-com
 gunicorn app:app --bind 0.0.0.0:$PORT --workers 1 --worker-class gthread --threads 4 --timeout 120 --keep-alive 0
 ```
 
-Using the same bot token and Telegram webhook secret as Railway, run the setup utility with `PUBLIC_BASE_URL` set to the deployed HTTPS base URL:
+**No manual webhook step is required.** On startup the app points Telegram at
+`PUBLIC_BASE_URL/telegram/webhook`, using Railway's injected `RAILWAY_PUBLIC_DOMAIN` when
+`PUBLIC_BASE_URL` is blank, and corrects a webhook that points at an old domain. Look for
+`Telegram webhook registered` or `already points at` in the deploy logs. To inspect or fix it by hand:
 
 ```bash
-python set_telegram_webhook.py
+python set_telegram_webhook.py --check   # desired vs registered URL, no changes
+python set_telegram_webhook.py           # register/correct now
 ```
 
 The app also registers the bot's command menu (the client's command picker) from `telegram_commands.py` at startup, so the menu follows your deploys with no extra step. Registration failure is logged and does not affect webhook delivery; set `TELEGRAM_REGISTER_COMMANDS=false` to manage the menu only with `python set_telegram_commands.py`.

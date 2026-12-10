@@ -19,6 +19,7 @@ import audio_store
 import notify
 import store
 import telegram_commands
+import telegram_webhook_setup
 import telegram_security
 import telnyx_sync
 import voice_config
@@ -57,8 +58,10 @@ audio_store.configure_features(
 alerts.start_delivery_worker()
 audio_delivery.start_if_enabled()
 start_polling_if_enabled()
-# Failures are logged and non-fatal: the webhook notification path never
-# depends on the command menu being registered.
+# Both are best-effort: failures are logged and never stop the app from
+# serving. Pointing Telegram at this deployment is what makes the bot answer
+# after a domain change; the command menu only fills the picker.
+telegram_webhook_setup.ensure_registered()
 telegram_commands.register()
 
 _sync_lock = threading.Lock()
@@ -249,6 +252,8 @@ def _status_text(chat_id: int | str | None = None) -> str:
         last_poll = 'not yet completed in this process'
     note = _alert_chat_note(chat_id)
     note_line = f'{note}\n' if note else ''
+    webhook_line = (f'Telegram webhook: {telegram_webhook_setup.describe_state()}\n')
+    note_line = note_line + webhook_line
     audio = audio_store.status()
     audio_issue_labels = {
         'sms_too_long': 'SMS too long', 'speech_unavailable': 'speech generation unavailable',

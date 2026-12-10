@@ -38,6 +38,60 @@ def _call(token: str, method: str, **payload) -> tuple[int, dict | None]:
     return response.status_code, body if isinstance(body, dict) else None
 
 
+def _probe_app(base_url: str, secret: str) -> int:
+    """Return the number of problems found by the deployment probe."""
+    """Check that this deployment answers and rejects a forged update.
+
+    Distinguishes "nothing is listening" from "the app is up but rejects us",
+    which look identical from Telegram's side.
+    """
+    print('6. Deployment reachability')
+    base = base_url.strip().rstrip('/')
+    if not base:
+        print('  note PUBLIC_BASE_URL is not set here, so the deployment check is skipped.')
+        return 0
+    try:
+        health = requests.get(f'{base}/health', timeout=TIMEOUT)
+    except requests.RequestException as exc:
+        print(f'  FAIL cannot reach {base}/health ({type(exc).__name__}); the service is')
+        print('       not running or the URL is wrong, so Telegram has nowhere to deliver.')
+        return 1
+    if health.status_code != 200:
+        print(f'  FAIL {base}/health returned HTTP {health.status_code}')
+        return 1
+    print(f'  ok   {base}/health responds (the app is running)')
+    forged = {'message': {'chat': {'id': 1, 'type': 'private'},
+                          'from': {'id': 1}, 'text': '/start'}}
+    headers = {'Content-Type': 'application/json'}
+    if secret:
+        headers['X-Telegram-Bot-Api-Secret-Token'] = 'doctor-wrong-secret'
+    try:
+        response = requests.post(f'{base}/telegram/webhook', json=forged,
+                                 headers=headers, timeout=TIMEOUT)
+    except requests.RequestException as exc:
+        print(f'  FAIL POST /telegram/webhook failed ({type(exc).__name__})')
+        return 1
+    if response.status_code == 403 and secret:
+        print('  ok   a wrong secret is rejected with 403 (the route is reachable)')
+        print('       Telegram must send the same secret registered by set_telegram_webhook.py.')
+    elif response.status_code == 403:
+        # Legitimate if you simply did not put the secret in this shell, but the
+        # deployment does require one; comparing the two is the next step.
+        print('  note the deployment rejects updates but no secret is set here.')
+        print('       Copy TELEGRAM_WEBHOOK_SECRET from Railway into this shell and run')
+        print('       again; the app only accepts the secret Telegram was registered with.')
+    elif response.status_code == 200:
+        print('  ok   the route accepts a forged update (a 200 with "unauthorized" is expected;')
+        print('       the app ignores it because the owner/chat does not match).')
+    elif response.status_code == 404:
+        print('  FAIL 404: this deployment is too old to have /telegram/webhook, or the')
+        print('       webhook URL path is wrong.')
+        return 1
+    else:
+        print(f'  note unexpected HTTP {response.status_code} from /telegram/webhook')
+    return 0
+
+
 def _describe_failure(status: int, body: dict | None) -> str:
     if status in (401, 404):
         return 'the bot token is wrong or was revoked'
@@ -101,6 +155,8 @@ def main(argv: list[str] | None = None) -> int:
                 print('       secret_token registered with Telegram. Re-run set_telegram_webhook.py.')
         if info.get('pending_update_count'):
             print(f'  note {info["pending_update_count"]} update(s) queued but not delivered')
+            print('       A number that keeps growing while you type means Telegram cannot')
+            print('       reach the app (see the deployment check below).')
         if info.get('last_error_date'):
             print(f'  note last delivery error at {info["last_error_date"]}')
     else:
@@ -144,14 +200,27 @@ def main(argv: list[str] | None = None) -> int:
             problems += 1
             print(f'  FAIL cannot use alert chat {alert}: {_describe_failure(status, body)}')
 
-    print('5. Authorized command chats')
+    print('5. Conflicting poller')
+    status, body = _call(token, 'getUpdates', timeout=0, limit=1)
+    if status == 409:
+        print('  note another process is calling getUpdates, which disables webhook delivery.')
+        print('       Stop it (or delete its webhook) so Telegram posts to this app instead.')
+    elif status == 200:
+        print('  note getUpdates answered: no webhook interception; updates are readable')
+        print('       by whoever polls. Make sure only one consumer is running.')
+    else:
+        print(f'  note {_describe_failure(status, body)}')
+
+    print('6. Authorized command chats')
     allowed = telegram_security.allowed_command_chats()
     print(f'  note {sorted(allowed) if allowed else "none — add TELEGRAM_COMMAND_CHAT_IDS"}')
     print('       Commands only reply in these chats; anything else is silently')
     print('       ignored by design (except /whoami and /chatid, which always answer).')
 
+    problems += _probe_app(os.getenv('PUBLIC_BASE_URL', ''), telegram_security.configured_secret())
+
     if args.send_test and alert:
-        print('6. Test delivery')
+        print('7. Test delivery')
         status, body = _call(token, 'sendMessage', chat_id=alert,
                              text='✅ telegram_doctor: test message')
         if status == 200 and body and body.get('ok'):

@@ -66,10 +66,19 @@ PUBLIC_BASE_URL=https://your-app.up.railway.app
 ### Telegram
 
 1. Choose a strong, random `TELEGRAM_WEBHOOK_SECRET`: 1–256 ASCII letters, digits, underscores, or hyphens. Keep it private and use the **same value** in the registration utility and Railway. Do not paste it into chat or logs.
-2. For a smooth upgrade of an existing service, run the new `set_telegram_webhook.py` against the existing public URL **before** deploying the new code with that secret. The old app ignores the extra header; the new app will require it. Make `TELEGRAM_BOT_TOKEN`, `PUBLIC_BASE_URL`, and `TELEGRAM_WEBHOOK_SECRET` available securely to the utility:
+2. Deploy. **The app registers its own webhook at startup**, so nothing manual is needed: it reads
+   `PUBLIC_BASE_URL` (or, on Railway, the injected `RAILWAY_PUBLIC_DOMAIN`), compares it with the
+   registration Telegram reports, and corrects it when it is missing or points at an old domain. If
+   queued updates are stranded because the URL was wrong while you typed, it re-registers to flush them.
+   Disable with `TELEGRAM_AUTO_WEBHOOK=false`.
+
+   For an existing service running older code, deploy this version with the secret set; the startup
+   registration carries the secret header, and the old app ignores it until the deploy finishes. To do it
+   by hand instead, or to see what Telegram currently has:
 
    ```bash
-   python set_telegram_webhook.py
+   python set_telegram_webhook.py --check   # report only; exits 1 on a mismatch
+   python set_telegram_webhook.py           # register/correct now
    ```
 
 3. Set the same secret in Railway, set `TELEGRAM_REQUIRE_SECRET=true`, and deploy. The flag also rejects requests if the secret is accidentally removed. If the new app starts requiring the secret before Telegram is registered, Telegram requests receive HTTP 403 until registration is corrected. Telegram's retries are finite; avoid a long mismatch.
@@ -171,13 +180,20 @@ It checks, in dependency order: the bot token (`getMe`), whether a webhook is
 registered and pointing at this app, Telegram's own last delivery error to that
 webhook (a `401` there means `TELEGRAM_WEBHOOK_SECRET` differs from the
 registered `secret_token`), whether the server-side secret is usable, the owner
-ID, and that the bot can actually post in the alert chat. It never prints a token
-or secret.
+ID, whether a second process is still calling `getUpdates` (which silently
+disables webhook delivery), and that the bot can actually post in the alert chat.
+It then probes the deployment itself — `/health`, and a forged update that must
+be rejected — so "nothing is listening" and "the app rejects our secret" cannot
+be confused. It never prints a token or secret.
 
 Common causes, in the order they usually bite:
 
-1. **No webhook, or one pointing at the old URL** — run `set_telegram_webhook.py`
-   after any domain change. `/health` responding proves only that the app runs.
+1. **No webhook, or one pointing at the old URL** — the app fixes this itself on
+   startup, so if the log does not say `Telegram webhook registered` or
+   `already points at`, the check was skipped: `PUBLIC_BASE_URL` was blank and no
+   `RAILWAY_PUBLIC_DOMAIN` was present, `TELEGRAM_BOT_TOKEN` was missing, or
+   `TELEGRAM_AUTO_WEBHOOK=false`. Run `python set_telegram_webhook.py --check` to
+   see the difference between the desired and registered URL.
 2. **`TELEGRAM_REQUIRE_SECRET=true` with an empty secret** — every update is
    rejected with 403 and the bot stays silent.
 3. **Wrong `OWNER_TELEGRAM_ID`** (username, or a group ID instead of your user ID)
@@ -187,6 +203,9 @@ Common causes, in the order they usually bite:
    sent back; add the numeric chat ID to `TELEGRAM_COMMAND_CHAT_IDS`.
 5. **Bot blocked/removed by the user, or it lacks rights in a group** — every
    send fails; `/status` and the logs show `Telegram rejected delivery`.
+6. **Another process is polling `getUpdates`** for the same bot — Telegram then
+   refuses to use a webhook, so the app never sees a single message. Stop the
+   poller; the doctor reports this as a conflict.
 
 Deployment logs are the other half of the picture: `Telegram webhook rejected:
 invalid secret` (secret mismatch), `Telegram command rejected` (allowlist) and
