@@ -12,7 +12,7 @@ import unittest
 import uuid
 import wave
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 from unittest import mock
 from urllib.parse import urlencode
 from xml.etree import ElementTree
@@ -124,7 +124,7 @@ class SMSVoiceTests(AudioTestCase):
         decoded = subprocess.run(
             [imageio_ffmpeg.get_ffmpeg_exe(), '-hide_banner', '-loglevel', 'error',
              '-i', 'pipe:0', '-f', 'null', '-'],
-            input=voice, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=15, check=False,
+            input=voice, capture_output=True, timeout=15, check=False,
         )
         self.assertEqual(decoded.returncode, 0)
         self.assertEqual(voice_synth.speech_text('Your code is 012345.'), 'Your code is 0 1 2 3 4 5.')
@@ -137,7 +137,7 @@ class SMSVoiceTests(AudioTestCase):
     def test_no_replay_of_pre_activation_messages_and_missing_text_can_recover(self):
         audio_store.configure_features(sms=False, calls=True, imports=True)
         self.queue_sms('old complete', message_id='old-complete')
-        old_time = datetime.now(timezone.utc) - timedelta(hours=1)
+        old_time = datetime.now(UTC) - timedelta(hours=1)
         audio_store.configure_features(sms=True, calls=True, imports=True)
         self.queue_sms('old complete', message_id='old-complete')
         self.queue_sms('old fetched later', message_id='old-poll', received_at=old_time)
@@ -297,7 +297,7 @@ class SMSVoiceTests(AudioTestCase):
         self.queue_sms()
         first = audio_store.claim_next(('sms',))
         self.assertTrue(audio_store.save_audio(first, b'OggS-fixture', 'ogg'))
-        old = (datetime.now(timezone.utc) - timedelta(minutes=3)).isoformat()
+        old = (datetime.now(UTC) - timedelta(minutes=3)).isoformat()
         with sqlite3.connect('inbound.db') as conn:
             conn.execute('UPDATE audio_jobs SET claimed_at = ?', (old,))
         second = audio_store.claim_next(('sms',))
@@ -322,9 +322,9 @@ class SMSVoiceTests(AudioTestCase):
         audio_store.register_call('111', 'fixture-call', '+15550000002', '+15550000001')
         with sqlite3.connect('inbound.db') as conn:
             conn.execute('UPDATE audio_jobs SET created_at = ?',
-                         ((datetime.now(timezone.utc) - timedelta(hours=49)).isoformat(),))
+                         ((datetime.now(UTC) - timedelta(hours=49)).isoformat(),))
             conn.execute('UPDATE audio_calls SET created_at = ?',
-                         ((datetime.now(timezone.utc) - timedelta(hours=4)).isoformat(),))
+                         ((datetime.now(UTC) - timedelta(hours=4)).isoformat(),))
         audio_store.configure_features(sms=False, calls=False, imports=False)
         store.prune_old_messages(hours=48)
         self.assertEqual(self.jobs(), [])
@@ -433,7 +433,7 @@ class RecordingTests(AudioTestCase):
         self.assertTrue(result.startswith(b'OggS'))
         decoded = subprocess.run(
             [imageio_ffmpeg.get_ffmpeg_exe(), '-hide_banner', '-loglevel', 'error', '-i', 'pipe:0', '-f', 'null', '-'],
-            input=result, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=15, check=False,
+            input=result, capture_output=True, timeout=15, check=False,
         )
         self.assertEqual(decoded.returncode, 0)
 

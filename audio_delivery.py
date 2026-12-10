@@ -49,7 +49,7 @@ def _speech_audio(body: str | None) -> bytes:
     try:
         child = subprocess.run(
             [sys.executable, str(Path(voice_synth.__file__).resolve())],
-            input=body.encode('utf-8', errors='replace'), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            input=body.encode('utf-8', errors='replace'), capture_output=True,
             timeout=45, check=False, env=_child_environment(),
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
@@ -66,7 +66,7 @@ def _wav_to_ogg(data: bytes) -> bytes:
             [imageio_ffmpeg.get_ffmpeg_exe(), '-hide_banner', '-loglevel', 'error',
              '-protocol_whitelist', 'pipe', '-f', 'wav', '-i', 'pipe:0', '-vn',
              '-c:a', 'libopus', '-b:a', '32k', '-f', 'ogg', 'pipe:1'],
-            input=data, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=45, check=False,
+            input=data, capture_output=True, timeout=45, check=False,
             env=_child_environment(),
         )
     except (OSError, ImportError, subprocess.TimeoutExpired) as exc:

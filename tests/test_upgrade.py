@@ -9,7 +9,7 @@ import sys
 import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, UTC
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -128,17 +128,39 @@ class TelegramSecurityTests(DatabaseTestCase):
             for sensitive in ('telnyx-private-key', 'bot-private-token', 'private code', '+15550000002'):
                 self.assertNotIn(sensitive, text)
 
-    def test_available_command_sanitizes_provider_errors(self):
+    def test_available_command_runs_off_the_request_and_sanitizes_provider_errors(self):
         error = requests.HTTPError('private-token and phone number', response=SimpleNamespace(status_code=403))
         fake = mock.Mock()
-        fake.search_available_numbers.side_effect = error
+        searched = threading.Event()
+
+        def fail_search(**_kwargs):
+            searched.set()
+            raise error
+
+        fake.search_available_numbers.side_effect = fail_search
         with mock.patch.dict(os.environ, {'TELNYX_API_KEY': 'private-token'}), \
              mock.patch.object(bridge_app, 'TelnyxClient', return_value=fake), \
              mock.patch.object(bridge_app, 'send_telegram') as send, bridge_app.app.test_client() as client:
             result = client.post('/telegram/webhook', json=update(text='/available'))
+            # The webhook is acknowledged without waiting for the provider.
             self.assertEqual(result.status_code, 200)
-            self.assertIn('HTTP 403', send.call_args.args[1])
-            self.assertNotIn('private-token', send.call_args.args[1])
+            self.assertIn('Searching Telnyx', send.call_args.args[1])
+            self.assertTrue(searched.wait(5), 'the provider search never ran')
+            for _ in range(100):
+                if send.call_count >= 2:
+                    break
+                threading.Event().wait(0.05)
+            self.assertEqual(send.call_count, 2)
+            reply = send.call_args.args[1]
+            self.assertIn('HTTP 403', reply)
+            self.assertNotIn('private-token', reply)
+
+    def test_available_command_refuses_a_second_concurrent_search(self):
+        self.assertTrue(bridge_app._available_lock.acquire())
+        try:
+            self.assertFalse(bridge_app._start_background_available(555, 'US', None, 10))
+        finally:
+            bridge_app._available_lock.release()
 
 
 class TelnyxSecurityTests(DatabaseTestCase):
@@ -196,7 +218,7 @@ class TelnyxSecurityTests(DatabaseTestCase):
             self.assertFalse(telnyx_webhook.verify_telnyx_signature(b'{}', {
                 'Telnyx-Timestamp': 'invalid', 'Telnyx-Signature-Ed25519': '%%%'}))
             self.assertFalse(telnyx_webhook.verify_telnyx_signature(b'{}', {
-                'Telnyx-Timestamp': str(int(datetime.now(timezone.utc).timestamp())),
+                'Telnyx-Timestamp': str(int(datetime.now(UTC).timestamp())),
                 'Telnyx-Signature-Ed25519': '%%%'}))
             for tolerance in ('-1', '0'):
                 with mock.patch.dict(os.environ, {'TELNYX_SIGNATURE_TOLERANCE': tolerance}):
@@ -205,7 +227,7 @@ class TelnyxSecurityTests(DatabaseTestCase):
 
 class WebhookTimestampTests(DatabaseTestCase):
     def test_out_of_order_webhooks_are_sorted_by_provider_receive_time(self):
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         recent, older = webhook('recent'), webhook('older')
         recent['data']['payload']['received_at'] = (now - timedelta(minutes=2)).isoformat()
         older['data']['payload']['received_at'] = (now - timedelta(hours=2)).isoformat()
@@ -216,7 +238,7 @@ class WebhookTimestampTests(DatabaseTestCase):
         self.assertEqual(datetime.fromisoformat(store.recent_all()[1].received_at), now - timedelta(hours=2))
 
     def test_invalid_receive_time_falls_back_to_the_event_timestamp(self):
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         event = webhook('fallback')
         event['data']['payload']['received_at'] = 'invalid'
         event['data']['occurred_at'] = (now - timedelta(minutes=10)).isoformat()
@@ -225,7 +247,7 @@ class WebhookTimestampTests(DatabaseTestCase):
         self.assertEqual(datetime.fromisoformat(store.recent_all()[0].received_at), now - timedelta(minutes=10))
 
     def test_missing_invalid_or_far_future_timestamps_use_bridge_arrival_time(self):
-        before = datetime.now(timezone.utc)
+        before = datetime.now(UTC)
         with bridge_app.app.test_client() as client:
             for name, value in (
                 ('missing', None),
@@ -235,14 +257,14 @@ class WebhookTimestampTests(DatabaseTestCase):
                 event = webhook(name)
                 event['data']['payload']['received_at'] = value
                 self.assertEqual(client.post('/inbound/sms', json=event).status_code, 200)
-        after = datetime.now(timezone.utc)
+        after = datetime.now(UTC)
         for message_row in store.recent_all():
             timestamp = datetime.fromisoformat(message_row.received_at)
             self.assertLessEqual(before, timestamp)
             self.assertLessEqual(timestamp, after)
 
     def test_utc_suffix_and_timezone_offsets_are_normalized(self):
-        now = datetime.now(timezone.utc).replace(microsecond=0) - timedelta(minutes=5)
+        now = datetime.now(UTC).replace(microsecond=0) - timedelta(minutes=5)
         event = webhook('utc')
         event['data']['payload']['received_at'] = now.isoformat().replace('+00:00', 'Z')
         with bridge_app.app.test_client() as client:
@@ -256,7 +278,7 @@ class WebhookTimestampTests(DatabaseTestCase):
         self.assertEqual(datetime.fromisoformat(store.recent_all()[0].received_at), now)
 
     def test_late_webhook_is_queued_and_retained_from_bridge_arrival(self):
-        older = datetime.now(timezone.utc) - timedelta(hours=49)
+        older = datetime.now(UTC) - timedelta(hours=49)
         event = webhook('late')
         event['data']['payload']['received_at'] = older.isoformat()
         with bridge_app.app.test_client() as client:
@@ -284,7 +306,7 @@ class WebhookTimestampTests(DatabaseTestCase):
         event = webhook('duplicate')
         with bridge_app.app.test_client() as client:
             self.assertFalse(client.post('/inbound/sms', json=event).json['duplicate'])
-            retention = (datetime.now(timezone.utc) - timedelta(hours=47)).isoformat()
+            retention = (datetime.now(UTC) - timedelta(hours=47)).isoformat()
             with sqlite3.connect('inbound.db') as conn:
                 conn.execute('UPDATE inbound SET retention_at = ?', (retention,))
             self.assertTrue(client.post('/inbound/sms', json=event).json['duplicate'])
@@ -293,7 +315,7 @@ class WebhookTimestampTests(DatabaseTestCase):
         self.assertEqual(stored_retention, retention)
 
     def test_sync_enrichment_preserves_a_webhooks_retention_time(self):
-        old = datetime.now(timezone.utc) - timedelta(hours=49)
+        old = datetime.now(UTC) - timedelta(hours=49)
         event = webhook('enriched')
         event['data']['payload']['text'] = ''
         event['data']['payload']['received_at'] = old.isoformat()
@@ -308,7 +330,7 @@ class WebhookTimestampTests(DatabaseTestCase):
             self.assertEqual(alerts.deliver_pending(), 1)
 
     def test_enrichment_updates_a_known_provider_timestamp_but_not_an_unknown_one(self):
-        old = datetime.now(timezone.utc) - timedelta(hours=3)
+        old = datetime.now(UTC) - timedelta(hours=3)
         corrected = old + timedelta(hours=1)
         store.save_telnyx_message('to', 'from', '', message_id='one', received_at=old)
         store.save_telnyx_message('to', 'from', 'body', message_id='one', received_at=corrected)
@@ -479,6 +501,70 @@ class CommandMenuTests(DatabaseTestCase):
         self.assertIn('"commands"', out.getvalue())
 
 
+class MessageSizeAndRetryTests(DatabaseTestCase):
+    def test_chunks_measure_utf16_units_so_emoji_cannot_exceed_the_limit(self):
+        # Telegram counts UTF-16 units; astral emoji cost two each.
+        body = '📩' * 3000
+        chunks = notify._chunks(body)
+        self.assertGreater(len(chunks), 1)
+        for chunk in chunks:
+            self.assertLessEqual(notify.telegram_length(chunk), notify.MAX_TELEGRAM_MESSAGE)
+        self.assertEqual(''.join(chunks), body)
+        # An over-long single line is split without separating a surrogate pair.
+        dense = '📩' * 3000 + '--8<--'
+        for chunk in notify._chunks(dense):
+            chunk.encode('utf-8')  # raises on a dangling surrogate
+            self.assertLessEqual(notify.telegram_length(chunk), notify.MAX_TELEGRAM_MESSAGE)
+
+    def test_truncate_counts_utf16_units_too(self):
+        text = '📩' * 2500
+        cut = notify.truncate(text)
+        self.assertLessEqual(notify.telegram_length(cut), notify.MAX_TELEGRAM_MESSAGE)
+        self.assertTrue(cut.endswith('...truncated'))
+        self.assertEqual(notify.truncate('short reply'), 'short reply')
+
+    def test_retry_delay_backs_off_and_caps(self):
+        self.assertEqual([store.retry_delay_seconds(n) for n in (1, 2, 3, 4)], [30, 60, 120, 240])
+        self.assertEqual(store.retry_delay_seconds(40), store.MAX_RETRY_SECONDS)
+        self.assertEqual(store.retry_delay_seconds(0), 30)
+
+    def test_failed_alerts_use_the_growing_persisted_delay(self):
+        store.save_telnyx_message('+15550000002', '+15550000001', 'hello', message_id='one')
+        delays = []
+        for _ in range(3):
+            claim = store.claim_next_notification()
+            self.assertIsNotNone(claim)
+            self.assertTrue(store.finish_notification(claim, delivered=False, retry_seconds=30))
+            with sqlite3.connect(store.DB_PATH) as conn:
+                retry_at, attempts = conn.execute(
+                    "SELECT notification_retry_at, notification_attempts FROM inbound "
+                    "WHERE provider_message_id = 'telnyx:one'"
+                ).fetchone()
+            retry = datetime.fromisoformat(retry_at)
+            delays.append(round((retry - datetime.now(UTC)).total_seconds()))
+            self.assertEqual(attempts, len(delays))
+            with sqlite3.connect(store.DB_PATH) as conn:
+                conn.execute("UPDATE inbound SET notification_retry_at = '2000-01-01T00:00:00+00:00'")
+        self.assertEqual([d // 30 for d in delays], [1, 2, 4])
+
+
+class SchemaInitTests(DatabaseTestCase):
+    def test_schema_is_created_once_but_a_new_path_still_migrates(self):
+        store.init_db()
+        self.assertIn(store._init_key(store.DB_PATH), store._initialized)
+        with mock.patch.object(store, '_create_schema', wraps=store._create_schema) as create:
+            store.pending_notification_count()
+            store.recent_all()
+            create.assert_not_called()
+            store.init_db(force=True)
+            self.assertEqual(create.call_count, 1)
+
+    def test_init_creates_a_missing_parent_directory(self):
+        path = str(Path('missing') / 'nested' / 'inbound.db')
+        store.init_db(path)
+        self.assertTrue(Path(path).exists())
+
+
 class SyncUpgradeTests(DatabaseTestCase):
     def test_paginated_sync_fetches_only_the_requested_number(self):
         client = TelnyxClient('dummy')
@@ -567,7 +653,7 @@ class SyncUpgradeTests(DatabaseTestCase):
         overflow = record('overflow')
         overflow['created_at'] = '0001-01-01T00:00:00+23:59'
         future = record('future')
-        future['created_at'] = (datetime.now(timezone.utc) + timedelta(days=30)).isoformat()
+        future['created_at'] = (datetime.now(UTC) + timedelta(days=30)).isoformat()
         client = FakeTelnyx([overflow, future, record('valid')], {'valid': message('valid')})
         with mock.patch.object(telnyx_sync, 'telnyx_clients', return_value=[('acct1', client)]):
             result = telnyx_sync.sync_inbound_once()
@@ -643,7 +729,7 @@ class RetryUpgradeTests(DatabaseTestCase):
                 "SELECT notification_state, notification_retry_at, notification_attempts FROM inbound WHERE provider_message_id = 'telnyx:one'"
             ).fetchone()
             self.assertEqual((state, attempts), ('pending', 1))
-            self.assertGreater(datetime.fromisoformat(retry_at), datetime.now(timezone.utc))
+            self.assertGreater(datetime.fromisoformat(retry_at), datetime.now(UTC))
             conn.execute("UPDATE inbound SET notification_retry_at = '2000-01-01T00:00:00+00:00'")
         with mock.patch.object(notify, 'notify_owner', return_value=True):
             self.assertEqual(alerts.deliver_pending(), 1)
@@ -671,7 +757,7 @@ class RetryUpgradeTests(DatabaseTestCase):
         self.assertIn('recovered code', send.call_args.args[0])
 
     def test_upgrade_migrates_existing_sent_and_pending_rows_safely(self):
-        now = datetime.now(timezone.utc).isoformat()
+        now = datetime.now(UTC).isoformat()
         with sqlite3.connect('previous.db') as conn:
             conn.execute('CREATE TABLE inbound (id INTEGER PRIMARY KEY, to_number TEXT NOT NULL, '
                          'from_number TEXT NOT NULL, body TEXT NOT NULL, received_at TEXT NOT NULL, '
@@ -697,7 +783,7 @@ class RetryUpgradeTests(DatabaseTestCase):
         self.assertEqual(store.pending_notification_count('previous.db'), 0)
 
     def test_delivery_prunes_expired_alerts_even_without_polling(self):
-        old = datetime.now(timezone.utc) - timedelta(hours=49)
+        old = datetime.now(UTC) - timedelta(hours=49)
         store.save_telnyx_message('+15550000002', '+15550000001', 'expired', message_id='old', received_at=old)
         with mock.patch.object(notify, 'notify_owner', return_value=True) as send:
             self.assertEqual(alerts.deliver_pending(), 0)

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import os
 import threading
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from typing import Any
 
 from flask import Flask, jsonify, request
@@ -63,8 +63,8 @@ telegram_commands.register()
 
 _sync_lock = threading.Lock()
 _import_lock = threading.Lock()
+_available_lock = threading.Lock()
 
-MAX_TELEGRAM_MESSAGE = notify.MAX_TELEGRAM_MESSAGE
 HELP_TEXT = (
     '📩 Telnyx → Telegram bridge\n'
     'Owner-only inbox.\n\n'
@@ -115,10 +115,7 @@ def _format_messages(messages: list[store.InboundMessage]) -> str:
             f'From: {m.from_number}\n'
             f'{body}\n'
         )
-    text = '\n'.join(lines).strip()
-    if len(text) > MAX_TELEGRAM_MESSAGE:
-        return text[:MAX_TELEGRAM_MESSAGE] + '\n...truncated'
-    return text
+    return notify.truncate('\n'.join(lines).strip())
 
 
 def _parse_available_args(args: list[str]) -> tuple[str, str | None, int]:
@@ -161,10 +158,7 @@ def _format_available_numbers(numbers: list[dict[str, Any]], country: str, area_
             cost_parts.append(f'upfront {upfront} {currency}'.strip())
         cost_text = ' | ' + '; '.join(cost_parts) if cost_parts else ''
         lines.append(f'• {phone}{cost_text}')
-    text = '\n'.join(lines)
-    if len(text) > MAX_TELEGRAM_MESSAGE:
-        return text[:MAX_TELEGRAM_MESSAGE] + '\n...truncated'
-    return text
+    return notify.truncate('\n'.join(lines))
 
 
 def _alert_chat_note(chat_id: int | str | None) -> str:
@@ -322,6 +316,37 @@ def _start_background_syncsms(chat_id: int | str, limit: int) -> bool:
     return True
 
 
+def _start_background_available(
+    chat_id: int | str, country: str, area_code: str | None, limit: int,
+) -> bool:
+    """Search Telnyx off the webhook request thread.
+
+    A slow provider call in the request would delay Telegram's webhook
+    acknowledgement; Telegram then retries the update and the billable search
+    runs a second time.
+    """
+    if not _available_lock.acquire(blocking=False):
+        return False
+
+    def worker() -> None:
+        try:
+            cfg = load_config()
+            client = TelnyxClient(cfg.telnyx_api_key, cfg.telnyx_base_url)
+            numbers = client.search_available_numbers(country_code=country, area_code=area_code, limit=limit)
+            send_telegram(chat_id, _format_available_numbers(numbers, country, area_code))
+        except Exception as exc:
+            send_telegram(chat_id, f'Could not search available numbers. Error: {_safe_error(exc)}')
+        finally:
+            _available_lock.release()
+
+    try:
+        threading.Thread(target=worker, name='available-search', daemon=True).start()
+    except Exception:
+        _available_lock.release()
+        raise
+    return True
+
+
 def _start_background_recording_import(chat_id: int | str, limit: int) -> bool:
     if not _import_lock.acquire(blocking=False):
         return False
@@ -392,7 +417,7 @@ def inbound_sms():
         message_id=message_id, notify=True, received_at=inbound_received_at(event),
         # Even an old provider event is a new delivery to the bridge. Retain it
         # from arrival so it can be alerted instead of being pruned immediately.
-        retention_at=datetime.now(timezone.utc),
+        retention_at=datetime.now(UTC),
         # Legacy unsigned SMS webhooks still work for text but cannot create
         # an audio job. A configured key was actually verified above.
         authenticated_for_audio=bool(_configured_public_keys()),
@@ -470,13 +495,12 @@ def telegram_webhook():
         send_telegram(chat_id, 'Configured Telnyx numbers:\n' + '\n'.join(numbers) if numbers else 'No configured numbers yet.')
     elif command == '/available':
         country, area_code, limit = _parse_available_args(args)
-        try:
-            cfg = load_config()
-            client = TelnyxClient(cfg.telnyx_api_key, cfg.telnyx_base_url)
-            numbers = client.search_available_numbers(country_code=country, area_code=area_code, limit=limit)
-            send_telegram(chat_id, _format_available_numbers(numbers, country, area_code))
-        except Exception as exc:
-            send_telegram(chat_id, f'Could not search available numbers. Error: {_safe_error(exc)}')
+        if _start_background_available(chat_id, country, area_code, limit):
+            send_telegram(chat_id, f'Searching Telnyx for SMS-capable numbers ({country}'
+                          + (f' area {area_code}' if area_code else '')
+                          + f', up to {limit}). I will send the result when it finishes.')
+        else:
+            send_telegram(chat_id, 'A number search is already running. Wait for its result, then try again if needed.')
     elif command == '/syncsms':
         limit = _parse_limit(args[0] if args else None, default=20, maximum=MAX_DETAIL_RECORDS)
         started = _start_background_syncsms(chat_id, limit)

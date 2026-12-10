@@ -9,7 +9,7 @@ from config import sync_lookback_hours
 
 
 logger = logging.getLogger(__name__)
-RETRY_INTERVAL_SECONDS = 30
+RETRY_INTERVAL_SECONDS = 30  # first retry; store.retry_delay_seconds backs off from here
 BATCH_SIZE = 100
 MAX_FAILURES_PER_BATCH = 3
 _wake = threading.Event()

@@ -1,0 +1,8 @@
+# Minimal, deliberate lint config. E/F/W are correctness/pyflakes-style checks;
+# B/SIM/C4/UP catch likely bugs and leftover constructs. Line length is not
+# enforced, and tests keep their nested `with` blocks for readability.
+target-version = "py311"
+
+[lint]
+select = ["E", "F", "W", "B", "SIM", "C4", "UP"]
+ignore = ["E501", "SIM117"]

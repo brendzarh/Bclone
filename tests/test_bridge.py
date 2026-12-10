@@ -8,7 +8,7 @@ import tempfile
 import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -56,7 +56,7 @@ def record(message_id='message-123', *, field='uuid', age=0):
     return {
         field: message_id,
         'record_type': 'message_detail_record',
-        'created_at': (datetime.now(timezone.utc) - timedelta(hours=age)).isoformat(),
+        'created_at': (datetime.now(UTC) - timedelta(hours=age)).isoformat(),
         'direction': 'inbound',
         'cli': '+15550000001',
         'cld': '+15550000002',
@@ -188,7 +188,7 @@ class SyncTests(DatabaseTestCase):
 
     def test_naive_timestamp_is_treated_as_utc(self):
         rec = record()
-        rec['created_at'] = datetime.now(timezone.utc).replace(tzinfo=None).isoformat()
+        rec['created_at'] = datetime.now(UTC).replace(tzinfo=None).isoformat()
         self.assertTrue(telnyx_sync._record_is_within_window(rec, 48))
 
     def test_legacy_account_specific_id_is_not_replayed(self):
@@ -200,7 +200,7 @@ class SyncTests(DatabaseTestCase):
             )
             conn.execute(
                 'INSERT INTO inbound VALUES (1, ?, ?, ?, ?, ?)',
-                ('+15550000002', '+15550000001', 'old text', datetime.now(timezone.utc).isoformat(),
+                ('+15550000002', '+15550000001', 'old text', datetime.now(UTC).isoformat(),
                  'telnyx:acct1:KEYold...1234:message-123'),
             )
         store.init_db('legacy.db')

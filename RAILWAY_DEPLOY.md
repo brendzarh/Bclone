@@ -1,6 +1,8 @@
 # Railway deploy — Telnyx → Telegram Bridge
 
-These steps describe a deployment; making repository changes alone does not deploy them. See the [README](README.md) for security migration, troubleshooting, and delivery guarantees.
+These steps describe a deployment; making repository changes alone does not deploy them. The [README](README.md)
+is the reference for configuration, security migration, troubleshooting and delivery guarantees — this file only
+adds the Railway-specific sequence, so change the README first and keep this checklist pointing at it.
 
 ## 1. Prepare and configure
 
@@ -72,13 +74,11 @@ https://YOUR-APP.up.railway.app/inbound/sms
 ## 4. Test and diagnose
 
 - Open `/health`; it checks the process response, not providers or persistence.
-- Send `/status` and `/testalert`, and verify the alert actually appears in the configured destination. `/status` shows local worker liveness and the last poll in the current process, not an end-to-end provider check. A command reply can be in a different chat from SMS alerts.
-- Send a harmless test SMS from a phone you control. Check the Telnyx profile, message record, and webhook delivery status if it does not arrive.
-- Send `/syncsms 20` and inspect its final `records returned`, `checked`, `stored/updated`, `alerts pending`, and errors. `checked` includes previously stored records, and neither it nor `stored/updated` is a delivery count. Account labels can change when keys are added or removed. It scans a bounded number of newest records per account.
-- A new record with identifiable sender/recipient but unavailable text queues a labeled missing-text notice. Later polls or a webhook can deliver the recovered text; the first sync after upgrade may surface previously unrecorded records within the lookback. If Telnyx has redacted or otherwise cannot supply text, the bridge cannot reconstruct the code. Review privacy before changing redaction.
+- Send `/status` and `/testalert`, then verify the test alert really appears in the destination. `/status` reports
+  local worker state, not an end-to-end provider check, and a command reply can arrive in a different chat from SMS alerts.
+- Send a harmless test SMS from a phone you control, then `/syncsms 20` and read its final reply.
+  The [README's sync and troubleshooting section](README.md#sync-delivery-and-troubleshooting) explains every count.
 - Check Railway logs for sanitized errors. Never share secrets, phone numbers, SMS contents, or verification codes.
-
-A crash after Telegram accepts a text alert but before SQLite records success may duplicate it. Replacing an ephemeral DB, or rediscovering older rows without provider IDs, can also replay recent alerts. Retention and provider availability limit recovery.
 
 ## 5. Optional audio
 

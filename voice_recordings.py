@@ -72,12 +72,12 @@ def _url_kind(url: str, recording_id: str) -> str:
         f'/v2/recordings/{recording_id}.mp3', f'/v2/recordings/{recording_id}.wav',
     }:
         return 'telnyx'
-    if re.fullmatch(r's3(?:[.-][a-z0-9-]+)?\.amazonaws\.com', host):
-        if path.startswith('/telephony-recorder-prod/'):
-            return 's3'
-    if re.fullmatch(r'telephony-recorder-prod\.s3(?:[.-][a-z0-9-]+)?\.amazonaws\.com', host):
-        if path.startswith('/') and len(path) > 1:
-            return 's3'
+    if (re.fullmatch(r's3(?:[.-][a-z0-9-]+)?\.amazonaws\.com', host)
+            and path.startswith('/telephony-recorder-prod/')):
+        return 's3'
+    if (re.fullmatch(r'telephony-recorder-prod\.s3(?:[.-][a-z0-9-]+)?\.amazonaws\.com', host)
+            and path.startswith('/') and len(path) > 1):
+        return 's3'
     return ''
 
 

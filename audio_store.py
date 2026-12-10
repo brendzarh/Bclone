@@ -5,7 +5,7 @@ import os
 import sqlite3
 import uuid
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 
 
 DB_PATH = os.getenv('INBOUND_DB_PATH', '').strip() or 'inbound.db'
@@ -16,7 +16,7 @@ def enabled(name: str) -> bool:
 
 
 def _now() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 def _parse_time(value: str | None) -> datetime | None:
@@ -25,8 +25,8 @@ def _parse_time(value: str | None) -> datetime | None:
     try:
         value_dt = datetime.fromisoformat(value.replace('Z', '+00:00'))
         if value_dt.tzinfo is None:
-            value_dt = value_dt.replace(tzinfo=timezone.utc)
-        return value_dt.astimezone(timezone.utc)
+            value_dt = value_dt.replace(tzinfo=UTC)
+        return value_dt.astimezone(UTC)
     except (TypeError, ValueError, OverflowError):
         return None
 

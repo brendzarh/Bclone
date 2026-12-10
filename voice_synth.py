@@ -87,7 +87,7 @@ def synthesize(text: str, voice: str = 'en-us') -> bytes:
     converted = subprocess.run(
         [imageio_ffmpeg.get_ffmpeg_exe(), '-hide_banner', '-loglevel', 'error',
          '-f', 'wav', '-i', 'pipe:0', '-vn', '-c:a', 'libopus', '-b:a', '24k', '-f', 'ogg', 'pipe:1'],
-        input=wav_buffer.getvalue(), stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30, check=False,
+        input=wav_buffer.getvalue(), capture_output=True, timeout=30, check=False,
     )
     if converted.returncode or not converted.stdout.startswith(b'OggS'):
         raise RuntimeError('speech encoding failed')

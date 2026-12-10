@@ -2,9 +2,10 @@ from __future__ import annotations
 
 import os
 import sqlite3
+import threading
 import uuid
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 
 import audio_store
 
@@ -31,10 +32,37 @@ class InboundMessage:
 class NotificationClaim:
     message: InboundMessage
     token: str
+    attempts: int = 0
 
 
-def init_db(path: str = DB_PATH) -> None:
-    with sqlite3.connect(path) as conn:
+# Schema creation is idempotent but needs a write transaction, so it runs once
+# per (process, database path) instead of on every read. The path is stored
+# resolved so tests that switch directories still get separate initializations.
+_initialized: set[str] = set()
+_init_lock = threading.Lock()
+
+
+def _init_key(path: str) -> str:
+    return os.path.realpath(path)
+
+
+def init_db(path: str = DB_PATH, *, force: bool = False) -> None:
+    key = _init_key(path)
+    if not force and key in _initialized:
+        return
+    with _init_lock:
+        if not force and key in _initialized:
+            return
+        _create_schema(path)
+        _initialized.add(key)
+
+
+def _create_schema(path: str) -> None:
+    directory = os.path.dirname(os.path.abspath(path))
+    if directory:
+        os.makedirs(directory, exist_ok=True)
+    with sqlite3.connect(path, timeout=30) as conn:
+        conn.execute('PRAGMA busy_timeout = 30000')
         conn.execute('BEGIN IMMEDIATE')
         conn.execute(
             '''
@@ -83,47 +111,6 @@ def init_db(path: str = DB_PATH) -> None:
         audio_store.create_tables(conn)
 
 
-def has_provider_message(provider_message_id: str, path: str = DB_PATH) -> bool:
-    init_db(path)
-    with sqlite3.connect(path) as conn:
-        row = conn.execute(
-            'SELECT id FROM inbound WHERE provider_message_id = ? LIMIT 1',
-            (provider_message_id,),
-        ).fetchone()
-    return row is not None
-
-
-def save_message(
-    to_number: str,
-    from_number: str,
-    body: str,
-    path: str = DB_PATH,
-    provider_message_id: str | None = None,
-) -> int:
-    init_db(path)
-    received_at = datetime.now(timezone.utc).isoformat()
-    with sqlite3.connect(path) as conn:
-        if provider_message_id:
-            cur = conn.execute(
-                'INSERT OR IGNORE INTO inbound (to_number, from_number, body, received_at, provider_message_id) '
-                'VALUES (?, ?, ?, ?, ?)',
-                (to_number, from_number, body, received_at, provider_message_id),
-            )
-            if cur.rowcount == 0:
-                row = conn.execute(
-                    'SELECT id FROM inbound WHERE provider_message_id = ? LIMIT 1',
-                    (provider_message_id,),
-                ).fetchone()
-                return int(row[0]) if row else 0
-            return int(cur.lastrowid)
-
-        cur = conn.execute(
-            'INSERT INTO inbound (to_number, from_number, body, received_at) VALUES (?, ?, ?, ?)',
-            (to_number, from_number, body, received_at),
-        )
-        return int(cur.lastrowid)
-
-
 def _find_telnyx_message(conn: sqlite3.Connection, message_id: str) -> tuple | sqlite3.Row | None:
     provider_key = f'telnyx:{message_id}'
     legacy_suffix = f':{message_id}'
@@ -151,8 +138,8 @@ def has_complete_telnyx_message(message_id: str, path: str = DB_PATH) -> bool:
 
 def _utc_iso(timestamp: datetime) -> str:
     if timestamp.tzinfo is None:
-        timestamp = timestamp.replace(tzinfo=timezone.utc)
-    return timestamp.astimezone(timezone.utc).isoformat()
+        timestamp = timestamp.replace(tzinfo=UTC)
+    return timestamp.astimezone(UTC).isoformat()
 
 
 def existing_message_needs_authenticated_audio(
@@ -198,7 +185,7 @@ def save_telnyx_message(
     init_db(path)
     message_id = str(message_id or '').strip()
     provider_key = f'telnyx:{message_id}' if message_id else None
-    timestamp_text = _utc_iso(received_at or datetime.now(timezone.utc))
+    timestamp_text = _utc_iso(received_at or datetime.now(UTC))
     retention_text = _utc_iso(retention_at) if retention_at is not None else None
 
     with sqlite3.connect(path) as conn:
@@ -256,7 +243,7 @@ def save_telnyx_message(
 def claim_next_notification(path: str = DB_PATH, lease_seconds: int = 120) -> NotificationClaim | None:
     """Atomically lease a pending alert, including a lease abandoned by a restart."""
     init_db(path)
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     expired_before = (now - timedelta(seconds=lease_seconds)).isoformat()
     token = uuid.uuid4().hex
     with sqlite3.connect(path) as conn:
@@ -275,15 +262,33 @@ def claim_next_notification(path: str = DB_PATH, lease_seconds: int = 120) -> No
             'UPDATE inbound SET notification_claim_token = ?, notification_claimed_at = ? WHERE id = ?',
             (token, now.isoformat(), row['id']),
         )
-        return NotificationClaim(_row_to_message(row), token)
+        return NotificationClaim(_row_to_message(row), token, int(row['notification_attempts'] or 0))
+
+
+MAX_RETRY_SECONDS = 3600
+
+
+def retry_delay_seconds(attempts: int, base: int = 30) -> int:
+    """Back off repeated failures instead of retrying every base interval.
+
+    30 s, 60 s, 120 s ... capped at an hour. The delay is persisted on the
+    message row, so it survives a restart like the retry itself.
+    """
+    exponent = min(max(int(attempts) - 1, 0), 16)
+    return min(MAX_RETRY_SECONDS, max(1, int(base)) * (2 ** exponent))
 
 
 def finish_notification(
     claim: NotificationClaim, *, delivered: bool, path: str = DB_PATH, retry_seconds: int = 30,
 ) -> bool:
-    """Complete a lease or schedule a persisted, per-message retry."""
+    """Complete a lease or schedule a persisted, per-message retry.
+
+    A failure is scheduled using the attempt number stored on the row, so a
+    blocked bot or revoked token does not retry at a fixed short interval
+    thousands of times inside the retention window.
+    """
     retry_at = None if delivered else (
-        datetime.now(timezone.utc) + timedelta(seconds=max(0, retry_seconds))
+        datetime.now(UTC) + timedelta(seconds=retry_delay_seconds(claim.attempts + 1, retry_seconds))
     ).isoformat()
     with sqlite3.connect(path) as conn:
         cur = conn.execute(
@@ -316,7 +321,7 @@ def _row_to_message(row: sqlite3.Row) -> InboundMessage:
 
 
 def _cutoff_iso(hours: int) -> str:
-    return (datetime.now(timezone.utc) - timedelta(hours=max(1, int(hours)))).isoformat()
+    return (datetime.now(UTC) - timedelta(hours=max(1, int(hours)))).isoformat()
 
 
 def prune_old_messages(hours: int = 48, path: str = DB_PATH) -> int:
