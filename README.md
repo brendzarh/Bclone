@@ -171,8 +171,11 @@ It checks, in dependency order: the bot token (`getMe`), whether a webhook is
 registered and pointing at this app, Telegram's own last delivery error to that
 webhook (a `401` there means `TELEGRAM_WEBHOOK_SECRET` differs from the
 registered `secret_token`), whether the server-side secret is usable, the owner
-ID, and that the bot can actually post in the alert chat. It never prints a token
-or secret.
+ID, whether a second process is still calling `getUpdates` (which silently
+disables webhook delivery), and that the bot can actually post in the alert chat.
+It then probes the deployment itself — `/health`, and a forged update that must
+be rejected — so "nothing is listening" and "the app rejects our secret" cannot
+be confused. It never prints a token or secret.
 
 Common causes, in the order they usually bite:
 
@@ -187,6 +190,9 @@ Common causes, in the order they usually bite:
    sent back; add the numeric chat ID to `TELEGRAM_COMMAND_CHAT_IDS`.
 5. **Bot blocked/removed by the user, or it lacks rights in a group** — every
    send fails; `/status` and the logs show `Telegram rejected delivery`.
+6. **Another process is polling `getUpdates`** for the same bot — Telegram then
+   refuses to use a webhook, so the app never sees a single message. Stop the
+   poller; the doctor reports this as a conflict.
 
 Deployment logs are the other half of the picture: `Telegram webhook rejected:
 invalid secret` (secret mismatch), `Telegram command rejected` (allowlist) and

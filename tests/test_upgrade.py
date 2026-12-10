@@ -451,9 +451,16 @@ class TelegramDoctorTests(unittest.TestCase):
             return SimpleNamespace(ok=True, status_code=payload.get('_status', 200),
                                    json=lambda: {k: v for k, v in payload.items() if k != '_status'})
 
+        def get(url, **_kwargs):
+            if url.endswith('/health'):
+                return SimpleNamespace(ok=True, status_code=200, json=lambda: {'ok': True})
+            raise self.probe_error
+
+        self.probe_error = requests.ConnectionError('unreachable in tests')
         out = io.StringIO()
         with mock.patch.dict(os.environ, environment, clear=True), \
              mock.patch.object(telegram_doctor.requests, 'post', side_effect=call), \
+             mock.patch.object(telegram_doctor.requests, 'get', side_effect=get), \
              contextlib.redirect_stdout(out):
             code = telegram_doctor.main(list(argv))
         text = out.getvalue()
@@ -462,13 +469,43 @@ class TelegramDoctorTests(unittest.TestCase):
         return code, text
 
     def test_healthy_configuration_reports_no_problems(self):
-        code, text = self.run_doctor({
+        # The deployment probe posts to PUBLIC_BASE_URL/telegram/webhook and
+        # expects a 403 for the wrong secret it sends.
+        responses = {
             'getMe': {'ok': True, 'result': {'username': 'bridge_bot', 'id': 42}},
             'getWebhookInfo': {'ok': True, 'result': {'url': 'https://example.com/telegram/webhook'}},
             'getChat': {'ok': True, 'result': {'type': 'private'}},
-        }, argv=('--send-test',))
+            'getUpdates': {'ok': True, 'result': []},
+            'sendMessage': {'ok': True, 'result': {}},
+        }
+        environment = {
+            'TELEGRAM_BOT_TOKEN': self.TOKEN, 'TELEGRAM_WEBHOOK_SECRET': self.SECRET,
+            'OWNER_TELEGRAM_ID': '777', 'TELEGRAM_ALERT_CHAT_ID': '555',
+            'PUBLIC_BASE_URL': 'https://example.com',
+        }
+
+        def post(url, json=None, headers=None, **_kwargs):
+            if url.endswith('/telegram/webhook'):
+                return SimpleNamespace(ok=False, status_code=403, json=lambda: {'ok': False})
+            method = url.rsplit('/', 1)[-1]
+            payload = responses.get(method, {'ok': True, 'result': {}})
+            return SimpleNamespace(ok=True, status_code=payload.get('_status', 200),
+                                   json=lambda: {k: v for k, v in payload.items() if k != '_status'})
+
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, environment, clear=True), \
+             mock.patch.object(telegram_doctor.requests, 'post', side_effect=post), \
+             mock.patch.object(telegram_doctor.requests, 'get',
+                               return_value=SimpleNamespace(ok=True, status_code=200,
+                                                            json=lambda: {'ok': True})), \
+             contextlib.redirect_stdout(out):
+            code = telegram_doctor.main(['--send-test'])
+        text = out.getvalue()
+        self.assertNotIn(self.TOKEN, text)
+        self.assertNotIn(self.SECRET, text)
         self.assertEqual(code, 0, text)
         self.assertIn('looks correctly configured', text)
+        self.assertIn('a wrong secret is rejected with 403', text)
 
     def test_missing_webhook_and_last_delivery_error_are_named(self):
         code, text = self.run_doctor({
@@ -514,6 +551,72 @@ class TelegramDoctorTests(unittest.TestCase):
         })
         self.assertEqual(code, 1)
         self.assertIn('Telegram is posting somewhere else', text)
+
+
+class DeploymentProbeTests(unittest.TestCase):
+    def probe(self, *, health=None, forged=None, base='https://example.com', secret='s3cret'):
+        def get(url, **_kwargs):
+            if health is None:
+                raise requests.ConnectionError('down')
+            return health
+
+        def post(url, **_kwargs):
+            return forged
+        out = io.StringIO()
+        with mock.patch.object(telegram_doctor.requests, 'get', side_effect=get), \
+             mock.patch.object(telegram_doctor.requests, 'post', side_effect=post), \
+             contextlib.redirect_stdout(out):
+            problems = telegram_doctor._probe_app(base, secret)
+        return problems, out.getvalue()
+
+    def test_unreachable_deployment_is_a_problem(self):
+        problems, text = self.probe()
+        self.assertEqual(problems, 1)
+        self.assertIn('Telegram has nowhere to deliver', text)
+
+    def test_wrong_secret_rejected_is_healthy(self):
+        problems, text = self.probe(
+            health=SimpleNamespace(ok=True, status_code=200, json=lambda: {}),
+            forged=SimpleNamespace(status_code=403),
+        )
+        self.assertEqual(problems, 0)
+        self.assertIn('a wrong secret is rejected with 403', text)
+
+    def test_missing_route_and_mismatched_environment_are_problems(self):
+        health = SimpleNamespace(ok=True, status_code=200, json=lambda: {})
+        problems, text = self.probe(health=health, forged=SimpleNamespace(status_code=404))
+        self.assertEqual(problems, 1)
+        self.assertIn('too old', text)
+        problems, text = self.probe(health=health, forged=SimpleNamespace(status_code=403), secret='')
+        # A shell without the secret is a legitimate setup, so this is a note.
+        self.assertEqual(problems, 0)
+        self.assertIn('no secret is set here', text)
+
+    def test_growing_pending_updates_and_conflicting_poller_are_explained(self):
+        responses = {
+            'getMe': {'ok': True, 'result': {'id': 42, 'username': 'b'}},
+            'getWebhookInfo': {'ok': True, 'result': {
+                'url': 'https://example.com/telegram/webhook', 'pending_update_count': 12}},
+            'getUpdates': {'_status': 409},
+            'getChat': {'ok': True, 'result': {'type': 'private'}},
+        }
+
+        def post(url, **_kwargs):
+            method = url.rsplit('/', 1)[-1]
+            payload = responses.get(method, {'ok': True, 'result': {}})
+            return SimpleNamespace(status_code=payload.get('_status', 200),
+                                   json=lambda: {k: v for k, v in payload.items() if k != '_status'})
+
+        env = {'TELEGRAM_BOT_TOKEN': 't', 'TELEGRAM_WEBHOOK_SECRET': 's',
+               'OWNER_TELEGRAM_ID': '777', 'PUBLIC_BASE_URL': ''}
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, env, clear=True), \
+             mock.patch.object(telegram_doctor.requests, 'post', side_effect=post), \
+             contextlib.redirect_stdout(out):
+            telegram_doctor.main([])
+        text = out.getvalue()
+        self.assertIn('queued but not delivered', text)
+        self.assertIn('another process is calling getUpdates', text)
 
 
 class CommandMenuTests(DatabaseTestCase):
