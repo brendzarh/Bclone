@@ -78,6 +78,8 @@ https://YOUR-APP.up.railway.app/inbound/sms
   local worker state, not an end-to-end provider check, and a command reply can arrive in a different chat from SMS alerts.
 - Send a harmless test SMS from a phone you control, then `/syncsms 20` and read its final reply.
   The [README's sync and troubleshooting section](README.md#sync-delivery-and-troubleshooting) explains every count.
+- If the bot ignores commands, run `python telegram_doctor.py` in a Railway shell; it checks the token, webhook,
+  secret, owner ID and alert chat, and never prints a secret. See [Bot is silent](README.md#bot-is-silent).
 - Check Railway logs for sanitized errors. Never share secrets, phone numbers, SMS contents, or verification codes.
 
 ## 5. Optional audio

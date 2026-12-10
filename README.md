@@ -156,6 +156,43 @@ Recording URLs can expire after about ten minutes. The worker saves downloaded a
 
 Audio is queued independently from text alerts. An explicit Telegram rejection is retried; if an upload times out or the worker crashes after upload begins, the result is **unconfirmed** and is not automatically resent because Telegram may already have accepted it. `/status` shows pending/unconfirmed/failed counts and sanitized reasons. An owner can send `/retryaudio confirm` to requeue failed or unconfirmed items, knowing it may duplicate a voice note. This command and `/importrecordings` require a registered Telegram webhook secret as well as the owner/chat checks. Disabling an audio feature cancels its queued jobs so enabling it again does not unexpectedly replay them; an upload already in progress can still arrive. Audio jobs, including pending/failed/unconfirmed jobs, are pruned after the same configured lookback as the SMS inbox (48 hours by default).
 
+## Bot is silent
+
+A bot that never answers is almost always a delivery or allowlist problem, not a
+broken command. Run the doctor **where the deployment's variables are available**
+(Railway shell, or a machine with the same `.env`):
+
+```bash
+python telegram_doctor.py             # read-only checks
+python telegram_doctor.py --send-test # also try one message to the alert chat
+```
+
+It checks, in dependency order: the bot token (`getMe`), whether a webhook is
+registered and pointing at this app, Telegram's own last delivery error to that
+webhook (a `401` there means `TELEGRAM_WEBHOOK_SECRET` differs from the
+registered `secret_token`), whether the server-side secret is usable, the owner
+ID, and that the bot can actually post in the alert chat. It never prints a token
+or secret.
+
+Common causes, in the order they usually bite:
+
+1. **No webhook, or one pointing at the old URL** — run `set_telegram_webhook.py`
+   after any domain change. `/health` responding proves only that the app runs.
+2. **`TELEGRAM_REQUIRE_SECRET=true` with an empty secret** — every update is
+   rejected with 403 and the bot stays silent.
+3. **Wrong `OWNER_TELEGRAM_ID`** (username, or a group ID instead of your user ID)
+   — commands count as unauthorized. `/whoami` and `/chatid` still answer, and
+   the log now records `Telegram command rejected: owner or chat not allowed`.
+4. **Command sent from a chat that is not allowlisted** — by design nothing is
+   sent back; add the numeric chat ID to `TELEGRAM_COMMAND_CHAT_IDS`.
+5. **Bot blocked/removed by the user, or it lacks rights in a group** — every
+   send fails; `/status` and the logs show `Telegram rejected delivery`.
+
+Deployment logs are the other half of the picture: `Telegram webhook rejected:
+invalid secret` (secret mismatch), `Telegram command rejected` (allowlist) and
+`Telegram rejected delivery: HTTP 4xx` (bot blocked/no rights) each name one
+distinct cause without leaking content.
+
 ## Persistence and delivery guarantees
 
 The step-by-step Railway checklist lives in [RAILWAY_DEPLOY.md](RAILWAY_DEPLOY.md); this section is the reference for what each guarantee means.
