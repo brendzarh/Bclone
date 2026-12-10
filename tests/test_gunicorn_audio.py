@@ -100,7 +100,8 @@ class GunicornAudioTest(unittest.TestCase):
                 'TELNYX_VOICE_ACCOUNT_A_API_KEY': 'fake-account-key',
                 'TELNYX_VOICE_NUMBERS': '+15550000002',
                 'VOICE_PUBLIC_BASE_URL': 'https://bridge.example.com',
-                'TELEGRAM_BOT_TOKEN': 'fake-bot-token', 'TELEGRAM_ALERT_CHAT_ID': '555',
+                'TELEGRAM_BOT_TOKEN': 'fake-bot-token',
+                'TELEGRAM_REGISTER_COMMANDS': 'false', 'TELEGRAM_ALERT_CHAT_ID': '555',
                 'OWNER_TELEGRAM_ID': '777', 'TELEGRAM_WEBHOOK_SECRET': 'fake-secret',
                 'TEST_AUDIO_LOG': str(log_path), 'TEST_FIRST_AUDIO_REJECTED': str(root / 'first-rejected'),
             }

@@ -75,6 +75,7 @@ class AudioTestCase(DatabaseTestCase):
             'TELNYX_VOICE_NUMBERS': '+15550000002,+15550000003',
             'VOICE_PUBLIC_BASE_URL': 'https://bridge.example.com',
             'TELEGRAM_BOT_TOKEN': 'fake-telegram-token',
+            'TELEGRAM_REGISTER_COMMANDS': 'false',
         })
         self.voice_env.start()
         audio_store.configure_features(sms=True, calls=True, imports=True)

@@ -17,6 +17,8 @@ Use this only for numbers **you own or control**, and a private Telegram destina
 - `/status` — configuration, local worker/last-poll status, and pending-alert diagnostics, **not** a live provider check
 - `/whoami`, `/chatid` — discover the current user's ID and chat's numeric ID
 
+The command list above is also registered with Telegram as the bot's command menu, so it appears in the client's command picker. It is defined once in `telegram_commands.py`; `/help` is generated from the same list. The app registers the menu once at startup whenever `TELEGRAM_BOT_TOKEN` is set (disable with `TELEGRAM_REGISTER_COMMANDS=false`); registration failure is logged and never affects webhook delivery.
+
 Owner commands require the configured owner ID **and** an allowed chat: the owner's private chat, the numeric `TELEGRAM_ALERT_CHAT_ID`, or an ID in `TELEGRAM_COMMAND_CHAT_IDS`. Add any other existing command groups to that list before upgrading. `/whoami` and `/chatid` remain available for setup. If the alert destination is a username rather than a numeric chat ID, add its numeric ID to `TELEGRAM_COMMAND_CHAT_IDS` to use owner commands there.
 
 ## Configuration
@@ -72,6 +74,15 @@ PUBLIC_BASE_URL=https://your-app.up.railway.app
 
 3. Set the same secret in Railway, set `TELEGRAM_REQUIRE_SECRET=true`, and deploy. The flag also rejects requests if the secret is accidentally removed. If the new app starts requiring the secret before Telegram is registered, Telegram requests receive HTTP 403 until registration is corrected. Telegram's retries are finite; avoid a long mismatch.
 4. Confirm `/status`, then send `/testalert` and verify it appears in the destination. Re-register if the public URL or secret changes.
+
+The command menu is re-registered automatically on each deploy that changes it. To do it manually (or when `TELEGRAM_REGISTER_COMMANDS=false`):
+
+```bash
+python set_telegram_commands.py           # register the menu
+python set_telegram_commands.py --dry-run # print the payload only
+```
+
+A menu registered earlier stays in place until replaced. The menu only advertises commands — it does not grant access, and every command is still checked against the owner ID and chat allowlist.
 
 The utility preserves pending Telegram updates by default. The optional `--drop-pending-updates` flag **irreversibly discards** them. A missing secret with `TELEGRAM_REQUIRE_SECRET` false/unset leaves legacy mode unauthenticated; a required but missing secret or an invalid non-empty secret rejects requests. If `telegram_chat_id.py` reports HTTP 409, a webhook or another poller may be active; use `/whoami` or `/chatid` with the working webhook instead of deleting it.
 

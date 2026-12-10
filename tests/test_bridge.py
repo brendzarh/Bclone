@@ -465,6 +465,7 @@ with mock.patch.object(requests, 'post', return_value=response) as post, \
                 'PATH': os.environ.get('PATH', ''),
                 'PYTHONPATH': str(repo),
                 'TELEGRAM_BOT_TOKEN': 'dummy-token',
+                'TELEGRAM_REGISTER_COMMANDS': 'false',
                 'TELEGRAM_ALERT_CHAT_ID': '123',
                 'TELNYX_POLLING_ENABLED': 'false',
             }
@@ -474,6 +475,36 @@ with mock.patch.object(requests, 'post', return_value=response) as post, \
             )
         self.assertEqual(result.returncode, 0, result.stderr)
 
+
+    def test_app_startup_registers_the_command_menu_at_most_once(self):
+        repo = Path(__file__).resolve().parents[1]
+        script = r'''
+from types import SimpleNamespace
+from unittest import mock
+import requests
+import telegram_commands
+response = SimpleNamespace(ok=True, status_code=200, json=lambda: {'ok': True})
+with mock.patch.object(requests, 'post', return_value=response) as post, \
+     mock.patch.object(telegram_commands, 'register', wraps=telegram_commands.register) as register:
+    import app
+    assert register.call_count == 1, register.call_count
+    # Exactly one provider call: setMyCommands, never a sendMessage.
+    assert post.call_count == 1, post.call_count
+    assert post.call_args.args[0].endswith('/setMyCommands')
+'''
+        with tempfile.TemporaryDirectory() as directory:
+            env = {
+                'PATH': os.environ.get('PATH', ''),
+                'PYTHONPATH': str(repo),
+                'TELEGRAM_BOT_TOKEN': 'dummy-token',
+                'TELEGRAM_ALERT_CHAT_ID': '123',
+                'TELNYX_POLLING_ENABLED': 'false',
+            }
+            result = subprocess.run(
+                [sys.executable, '-c', script], cwd=directory, env=env,
+                capture_output=True, text=True, timeout=10,
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_failed_alert_survives_restart_with_volume_path(self):
         repo = Path(__file__).resolve().parents[1]
@@ -513,6 +544,7 @@ with mock.patch.object(requests, 'post', return_value=response), \
                 'PATH': os.environ.get('PATH', ''),
                 'PYTHONPATH': str(repo),
                 'TELEGRAM_BOT_TOKEN': 'dummy-token',
+                'TELEGRAM_REGISTER_COMMANDS': 'false',
                 'TELEGRAM_ALERT_CHAT_ID': '123',
                 'TELNYX_POLLING_ENABLED': 'false',
                 'INBOUND_DB_PATH': str(volume / 'inbound.db'),

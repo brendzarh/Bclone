@@ -18,6 +18,7 @@ import audio_delivery
 import audio_store
 import notify
 import store
+import telegram_commands
 import telegram_security
 import telnyx_sync
 import voice_config
@@ -56,6 +57,9 @@ audio_store.configure_features(
 alerts.start_delivery_worker()
 audio_delivery.start_if_enabled()
 start_polling_if_enabled()
+# Failures are logged and non-fatal: the webhook notification path never
+# depends on the command menu being registered.
+telegram_commands.register()
 
 _sync_lock = threading.Lock()
 _import_lock = threading.Lock()
@@ -65,18 +69,7 @@ HELP_TEXT = (
     '📩 Telnyx → Telegram bridge\n'
     'Owner-only inbox.\n\n'
     'Commands:\n'
-    '• /latest [limit] — latest inbound SMS\n'
-    '• /recent <number> [limit] — messages for one number\n'
-    '• /numbers — numbers that received SMS\n'
-    '• /mynumbers — configured Telnyx numbers\n'
-    '• /available [country] [area] [limit] — search Telnyx SMS numbers\n'
-    '• /syncsms [limit] — pull recent inbound SMS from your Telnyx accounts\n'
-    '• /importrecordings [limit] — deliberately import programmable call recordings\n'
-    '• /retryaudio confirm — retry unconfirmed/failed audio (may duplicate)\n'
-    '• /testalert — send a Telegram test alert\n'
-    '• /status — configuration and pending-alert diagnostics\n'
-    '• /whoami — your Telegram user id\n'
-    '• /chatid — this chat/group id\n\n'
+    f'{telegram_commands.help_text()}\n\n'
     'Example:\n'
     '/recent +12015550123 10'
 )

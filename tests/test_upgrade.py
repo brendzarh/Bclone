@@ -18,8 +18,10 @@ import requests
 
 import alerts
 import notify
+import set_telegram_commands
 import set_telegram_webhook
 import store
+import telegram_commands
 import telegram_chat_id
 import telnyx_sync
 import telnyx_webhook
@@ -386,6 +388,95 @@ class SetupUtilitiesTests(DatabaseTestCase):
              contextlib.redirect_stderr(err):
             self.assertEqual(telegram_chat_id.main(), 1)
         self.assertNotIn('private-token', err.getvalue())
+
+
+class CommandMenuTests(DatabaseTestCase):
+    def test_menu_is_valid_and_matches_the_help_reply(self):
+        commands = telegram_commands.menu()
+        names = [entry['command'] for entry in commands]
+        self.assertEqual(len(names), len(set(names)))
+        for entry in commands:
+            self.assertRegex(entry['command'], r'^[a-z0-9_]{1,32}$')
+            self.assertTrue(3 <= len(entry['description']) <= 256)
+            self.assertNotIn('\n', entry['description'])
+        help_text = telegram_commands.help_text()
+        for name in names:
+            self.assertIn(f'/{name}', help_text)
+        # /start is an alias for /help, so it need not repeat itself.
+        self.assertIn('/help', help_text)
+
+    def test_invalid_definitions_are_rejected_before_use(self):
+        for commands in (
+            [('Bad', 'invalid name')],
+            [('dup', 'first'), ('dup', 'second')],
+            [('ok', 'x')],
+            [('ok', 'multi\nline')],
+            [],
+        ):
+            with self.assertRaises(ValueError):
+                telegram_commands.validate(commands)
+
+    def test_registration_sends_the_menu_without_leaking_or_logging_the_token(self):
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.dict(os.environ, {'TELEGRAM_BOT_TOKEN': 'private-token'}), \
+             mock.patch.object(telegram_commands.requests, 'post', return_value=response({'ok': True})) as post, \
+             contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            self.assertEqual(set_telegram_commands.main([]), 0)
+        self.assertEqual(post.call_args.kwargs['json'], {'commands': telegram_commands.menu()})
+        self.assertIn('/bot', post.call_args.args[0])
+        self.assertNotIn('private-token', out.getvalue() + err.getvalue())
+
+    def test_registration_failures_are_reported_safely(self):
+        err = io.StringIO()
+        with mock.patch.dict(os.environ, {}, clear=True), mock.patch.object(telegram_commands.requests, 'post') as post, \
+             contextlib.redirect_stderr(err):
+            self.assertEqual(set_telegram_commands.main([]), 1)
+            post.assert_not_called()
+        with mock.patch.dict(os.environ, {'TELEGRAM_BOT_TOKEN': 'private-token'}), \
+             mock.patch.object(telegram_commands.requests, 'post', return_value=response({}, ok=False, status=400)), \
+             contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(set_telegram_commands.main([]), 1)
+        err = io.StringIO()
+        with mock.patch.dict(os.environ, {'TELEGRAM_BOT_TOKEN': 'private-token'}), \
+             mock.patch.object(telegram_commands.requests, 'post', side_effect=requests.ConnectionError('private-token in URL')), \
+             contextlib.redirect_stderr(err):
+            self.assertEqual(set_telegram_commands.main([]), 1)
+        self.assertNotIn('private-token', err.getvalue())
+        self.assertIn('ConnectionError', err.getvalue())
+
+    def test_startup_registration_is_skippable_and_failures_are_silent(self):
+        with mock.patch.dict(os.environ, {'TELEGRAM_BOT_TOKEN': 'private-token'}):
+            self.assertTrue(telegram_commands.enabled())
+            with mock.patch.object(telegram_commands.requests, 'post', return_value=response({'ok': True})) as post:
+                self.assertTrue(telegram_commands.register())
+                post.assert_called_once()
+        for value in ('0', 'false', 'no', 'off'):
+            with mock.patch.dict(os.environ, {'TELEGRAM_BOT_TOKEN': 'private-token', 'TELEGRAM_REGISTER_COMMANDS': value}), \
+                 mock.patch.object(telegram_commands.requests, 'post', return_value=response({'ok': True})) as post:
+                self.assertFalse(telegram_commands.register())
+                post.assert_not_called()
+                self.assertTrue(telegram_commands.register(force=True))
+        with mock.patch.dict(os.environ, {}, clear=True), mock.patch.object(telegram_commands.requests, 'post') as post:
+            self.assertFalse(telegram_commands.register())
+            post.assert_not_called()
+
+    def test_startup_registration_never_leaks_or_raises(self):
+        with mock.patch.dict(os.environ, {'TELEGRAM_BOT_TOKEN': 'private-token'}), \
+             mock.patch.object(telegram_commands.requests, 'post', side_effect=requests.ConnectionError('private-token in URL')), \
+             self.assertLogs(telegram_commands.logger, level='WARNING') as logs:
+            self.assertFalse(telegram_commands.register())
+        self.assertNotIn('private-token', ' '.join(logs.output))
+        with mock.patch.dict(os.environ, {'TELEGRAM_BOT_TOKEN': 'private-token'}), \
+             mock.patch.object(telegram_commands.requests, 'post', return_value=response({}, ok=False, status=403)), \
+             self.assertLogs(telegram_commands.logger, level='WARNING'):
+            self.assertFalse(telegram_commands.register())
+
+    def test_dry_run_never_contacts_telegram(self):
+        out = io.StringIO()
+        with mock.patch.object(telegram_commands.requests, 'post') as post, contextlib.redirect_stdout(out):
+            self.assertEqual(set_telegram_commands.main(['--dry-run']), 0)
+            post.assert_not_called()
+        self.assertIn('"commands"', out.getvalue())
 
 
 class SyncUpgradeTests(DatabaseTestCase):

@@ -59,7 +59,9 @@ Using the same bot token and Telegram webhook secret as Railway, run the setup u
 python set_telegram_webhook.py
 ```
 
-The utility preserves pending Telegram updates unless `--drop-pending-updates` is explicitly specified. If the app requires a secret before Telegram is registered with it, updates receive HTTP 403 until they match; retries are finite.
+The app also registers the bot's command menu (the client's command picker) from `telegram_commands.py` at startup, so the menu follows your deploys with no extra step. Registration failure is logged and does not affect webhook delivery; set `TELEGRAM_REGISTER_COMMANDS=false` to manage the menu only with `python set_telegram_commands.py`.
+
+The webhook utility preserves pending Telegram updates unless `--drop-pending-updates` is explicitly specified. If the app requires a secret before Telegram is registered with it, updates receive HTTP 403 until they match; retries are finite.
 
 In **each** Telnyx account's Messaging Profile, configure API V2 and the inbound webhook:
 
