@@ -468,6 +468,11 @@ def telegram_webhook():
         return jsonify({'ok': True}), 200
 
     if not telegram_security.authorized(user_id, chat_id):
+        # Log that something arrived but was rejected, so a silent bot is
+        # diagnosable. Never log the user, chat, secret or message text.
+        app.logger.warning('Telegram command rejected: owner or chat not allowed '
+                           '(see OWNER_TELEGRAM_ID, TELEGRAM_ALERT_CHAT_ID, '
+                           'TELEGRAM_COMMAND_CHAT_IDS; /whoami works without them)')
         # Do not send replies to arbitrary chats supplied by a forged update.
         if chat_id in telegram_security.allowed_command_chats():
             send_telegram(chat_id, '🚫 Unauthorized.')

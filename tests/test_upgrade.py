@@ -23,6 +23,7 @@ import set_telegram_webhook
 import store
 import telegram_commands
 import telegram_chat_id
+import telegram_doctor
 import telnyx_sync
 import telnyx_webhook
 from config import load_config
@@ -39,6 +40,15 @@ def response(data, *, ok=True, status=200):
 
 
 class TelegramSecurityTests(DatabaseTestCase):
+    def test_rejected_command_is_logged_so_a_silent_bot_is_diagnosable(self):
+        with mock.patch.object(bridge_app, 'send_telegram'), \
+             self.assertLogs(bridge_app.app.logger, level='WARNING') as logs, \
+             bridge_app.app.test_client() as client:
+            client.post('/telegram/webhook', json=update(chat_id=999, text='/latest'))
+        logged = ' '.join(logs.output)
+        self.assertIn('Telegram command rejected', logged)
+        self.assertNotIn('999', logged)  # no chat ID in the log
+
     def test_forged_owner_update_cannot_send_inbox_to_an_arbitrary_chat(self):
         store.save_telnyx_message('+15550000002', '+15550000001', 'private code', message_id='one')
         with mock.patch.object(bridge_app, 'send_telegram') as send, bridge_app.app.test_client() as client:
@@ -142,18 +152,25 @@ class TelegramSecurityTests(DatabaseTestCase):
              mock.patch.object(bridge_app, 'TelnyxClient', return_value=fake), \
              mock.patch.object(bridge_app, 'send_telegram') as send, bridge_app.app.test_client() as client:
             result = client.post('/telegram/webhook', json=update(text='/available'))
-            # The webhook is acknowledged without waiting for the provider.
+            # The webhook is acknowledged without waiting for the provider; the
+            # provider failure is reported afterwards by the background thread.
             self.assertEqual(result.status_code, 200)
-            self.assertIn('Searching Telnyx', send.call_args.args[1])
             self.assertTrue(searched.wait(5), 'the provider search never ran')
+
+            def replied_with_failure():
+                return [call.args[1] for call in send.call_args_list
+                        if 'HTTP 403' in call.args[1]]
+
             for _ in range(100):
-                if send.call_count >= 2:
+                replies = replied_with_failure()
+                if replies:
                     break
                 threading.Event().wait(0.05)
+            replies = replied_with_failure()
+            self.assertEqual(len(replies), 1, [c.args[1] for c in send.call_args_list])
+            self.assertNotIn('private-token', replies[0])
+            # Both the acknowledgement and the final result were sent once.
             self.assertEqual(send.call_count, 2)
-            reply = send.call_args.args[1]
-            self.assertIn('HTTP 403', reply)
-            self.assertNotIn('private-token', reply)
 
     def test_available_command_refuses_a_second_concurrent_search(self):
         self.assertTrue(bridge_app._available_lock.acquire())
@@ -410,6 +427,93 @@ class SetupUtilitiesTests(DatabaseTestCase):
              contextlib.redirect_stderr(err):
             self.assertEqual(telegram_chat_id.main(), 1)
         self.assertNotIn('private-token', err.getvalue())
+
+
+class TelegramDoctorTests(unittest.TestCase):
+    """The doctor must name the cause without ever printing a secret."""
+
+    TOKEN = 'private-token'
+    SECRET = 'private_secret'
+
+    def run_doctor(self, responses, *, env=None, argv=()):
+        environment = {
+            'TELEGRAM_BOT_TOKEN': self.TOKEN,
+            'TELEGRAM_WEBHOOK_SECRET': self.SECRET,
+            'OWNER_TELEGRAM_ID': '777',
+            'TELEGRAM_ALERT_CHAT_ID': '555',
+            'PUBLIC_BASE_URL': 'https://example.com',
+        }
+        environment.update(env or {})
+
+        def call(url, json=None, **_kwargs):
+            method = url.rsplit('/', 1)[-1]
+            payload = responses.get(method, {'ok': True, 'result': {}})
+            return SimpleNamespace(ok=True, status_code=payload.get('_status', 200),
+                                   json=lambda: {k: v for k, v in payload.items() if k != '_status'})
+
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, environment, clear=True), \
+             mock.patch.object(telegram_doctor.requests, 'post', side_effect=call), \
+             contextlib.redirect_stdout(out):
+            code = telegram_doctor.main(list(argv))
+        text = out.getvalue()
+        self.assertNotIn(self.TOKEN, text)
+        self.assertNotIn(self.SECRET, text)
+        return code, text
+
+    def test_healthy_configuration_reports_no_problems(self):
+        code, text = self.run_doctor({
+            'getMe': {'ok': True, 'result': {'username': 'bridge_bot', 'id': 42}},
+            'getWebhookInfo': {'ok': True, 'result': {'url': 'https://example.com/telegram/webhook'}},
+            'getChat': {'ok': True, 'result': {'type': 'private'}},
+        }, argv=('--send-test',))
+        self.assertEqual(code, 0, text)
+        self.assertIn('looks correctly configured', text)
+
+    def test_missing_webhook_and_last_delivery_error_are_named(self):
+        code, text = self.run_doctor({
+            'getWebhookInfo': {'ok': True, 'result': {
+                'url': '', 'last_error_message': 'Wrong response from the webhook: 401 Unauthorized',
+                'pending_update_count': 3,
+            }},
+        })
+        self.assertEqual(code, 1)
+        self.assertIn('no webhook is registered', text)
+        self.assertIn('401', text)
+        self.assertIn('set_telegram_webhook.py', text)
+
+    def test_required_but_empty_secret_blocks_every_update(self):
+        code, text = self.run_doctor(
+            {'getWebhookInfo': {'ok': True, 'result': {'url': 'https://example.com/telegram/webhook'}}},
+            env={'TELEGRAM_WEBHOOK_SECRET': '', 'TELEGRAM_REQUIRE_SECRET': 'true'},
+        )
+        self.assertEqual(code, 1)
+        self.assertIn('every', text)
+        self.assertIn('403', text)
+
+    def test_bad_token_is_reported_without_printing_it(self):
+        code, text = self.run_doctor({
+            'getMe': {'ok': False, 'description': 'Unauthorized', '_status': 401},
+            'getWebhookInfo': {'ok': False, 'description': 'Unauthorized', '_status': 401},
+        })
+        self.assertEqual(code, 1)
+        self.assertIn('wrong or was revoked', text)
+
+    def test_wrong_chat_and_missing_owner_are_explained(self):
+        code, text = self.run_doctor({
+            'getWebhookInfo': {'ok': True, 'result': {'url': 'https://example.com/telegram/webhook'}},
+            'getChat': {'ok': False, 'description': 'Bad Request: chat not found', '_status': 400},
+        }, env={'OWNER_TELEGRAM_ID': ''})
+        self.assertEqual(code, 1)
+        self.assertIn('OWNER_TELEGRAM_ID', text)
+        self.assertIn('chat ID is wrong, or the bot has never been started', text)
+
+    def test_webhook_pointing_elsewhere_is_flagged(self):
+        code, text = self.run_doctor({
+            'getWebhookInfo': {'ok': True, 'result': {'url': 'https://old-app.up.railway.app/telegram/webhook'}},
+        })
+        self.assertEqual(code, 1)
+        self.assertIn('Telegram is posting somewhere else', text)
 
 
 class CommandMenuTests(DatabaseTestCase):
